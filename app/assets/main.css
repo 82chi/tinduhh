@@ -679,6 +679,43 @@ button:active:not(:disabled) > .glass-button {
   font-size: 12px;
 }
 
+.owner-form {
+  display: grid;
+  gap: 10px;
+}
+
+.owner-form label {
+  color: #735b70;
+  font-size: 13px;
+}
+
+.owner-form input {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid #dec9da;
+  border-radius: 12px;
+  background: #ffffffb0;
+}
+
+.owner-form .primary-button {
+  margin-top: 8px;
+}
+
+.owner-signout {
+  display: block;
+  margin: 10px 0 0 auto;
+  padding: 8px;
+  color: #77578b;
+  font-size: 12px;
+}
+
+.sync-notice {
+  margin-top: 6px;
+  color: #735b70;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
 @media (max-height: 735px) {
   .tinduh-shell {
     --top-padding: 13px;

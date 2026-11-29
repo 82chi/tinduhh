@@ -1,16 +1,13 @@
 <script setup lang="ts">
 import type { CSSProperties } from 'vue'
-import { sampleWords } from './data/sample'
-import { orderStudyIds, StudySession, type CardPage, type Decision } from './utils/study'
-import { MemoryVocabulary, type VocabularyChange } from './utils/vocabulary'
+import type { CardPage, Decision } from './utils/study'
+import type { VocabularyWord } from './utils/vocabulary'
 
-const vocabulary = shallowRef(new MemoryVocabulary(sampleWords))
-const initialIds = useState('tinduh-initial-word-order', () => orderStudyIds(vocabulary.value.ids()))
-const study = shallowRef(new StudySession(initialIds.value, Date.now()))
-const currentWord = computed(() => {
-  const id = study.value.currentId
-  return id === undefined ? undefined : vocabulary.value.get(id)
-})
+const { study, word, audioEnabled, sessionStatus, notice, starting, submit,
+  refresh, openSession, signIn, signOut, beforeImport, prefetch } = useTinduhStudy()
+const leaving = shallowRef<{ word: VocabularyWord, page: CardPage, lastSeen: string } | null>(null)
+const currentWord = computed(() => leaving.value?.word ?? word.value)
+const currentPage = computed(() => leaving.value?.page ?? study.value.page)
 const matchPercent = computed(() => study.value.percent)
 const stampSlots = computed(() => {
   const first = Math.max(0, study.value.stamps.length - 4)
@@ -28,7 +25,6 @@ const stampFormat = new Intl.DateTimeFormat('en-US', { month: 'numeric', day: 'n
 const lastSeen = computed(() => study.value.previousSeenAt === null ? 'Never' : dayFormat.format(study.value.previousSeenAt))
 const clock = ref('--:--:--')
 const showImport = ref(false)
-const audioEnabled = ref(true)
 const audioSupported = ref(true)
 let audioUnlocked = false
 let utterance: SpeechSynthesisUtterance | null = null
@@ -40,7 +36,7 @@ const exit = ref<Decision | null>(null)
 const resetMotion = ref(false)
 const dragging = ref(false)
 const offset = ref(0)
-const busy = computed(() => exit.value !== null)
+const busy = computed(() => exit.value !== null || starting.value)
 let pointer: { id: number, x: number, y: number } | null = null
 
 const swipe = computed(() => exit.value
@@ -76,10 +72,10 @@ onUnmounted(() => {
 })
 
 function speechText() {
-  const word = currentWord.value
-  if (!word) return ''
-  if (study.value.page === 1) return word.word
-  if (study.value.page === 4) return word.senses.map(sense => sense.example).join(' ')
+  const current = word.value
+  if (!current) return ''
+  if (study.value.page === 1) return current.word
+  if (study.value.page === 4) return current.senses.map(sense => sense.example).join(' ')
   return ''
 }
 
@@ -116,6 +112,10 @@ function speakAutomatically() {
   else stopSpeech()
 }
 
+watch(word, (next, previous) => {
+  if (next?.id !== previous?.id && !busy.value && !showImport.value) speakAutomatically()
+})
+
 function unlockAudio() {
   if (audioUnlocked || showImport.value || busy.value) return
   audioUnlocked = true
@@ -124,7 +124,7 @@ function unlockAudio() {
 
 function toggleAudio() {
   audioUnlocked = true
-  audioEnabled.value = !audioEnabled.value
+  if (!submit({ type: 'audio', enabled: !audioEnabled.value })) return
   if (busy.value) stopSpeech()
   else speakAutomatically()
 }
@@ -145,27 +145,34 @@ function choosePage(page: CardPage) {
     unlockAudio()
     return
   }
-  study.value.setPage(page)
-  triggerRef(study)
+  if (!submit({ type: 'page', turn: study.value.turn, page })) return
   haptic()
   audioUnlocked = true
   speakAutomatically()
 }
 
 function vote(decision: Decision) {
-  if (busy.value || !currentWord.value || showImport.value) return
+  const current = currentWord.value
+  if (busy.value || !current || showImport.value) return
   const turn = study.value.turn
   audioUnlocked = true
   pointer = null
   dragging.value = false
+  leaving.value = { word: current, page: study.value.page, lastSeen: lastSeen.value }
+  exit.value = decision
+  if (!submit({ type: 'vote', turn, decision })) {
+    exit.value = null
+    leaving.value = null
+    offset.value = 0
+    return
+  }
   stopSpeech()
   haptic()
-  exit.value = decision
   const duration = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 250
   voteTimer = setTimeout(() => {
-    if (study.value.decide(turn, decision, Date.now())) triggerRef(study)
     resetMotion.value = true
     exit.value = null
+    leaving.value = null
     offset.value = 0
     resetFrame = requestAnimationFrame(() => {
       resetMotion.value = false
@@ -175,16 +182,14 @@ function vote(decision: Decision) {
 }
 
 function rewind() {
-  if (busy.value || !study.value.rewind()) return
-  triggerRef(study)
+  if (busy.value || !study.value.canRewind || !submit({ type: 'rewind', turn: study.value.turn })) return
   haptic()
   audioUnlocked = true
   speakAutomatically()
 }
 
 function nextPrestige() {
-  if (!study.value.startNextPrestige(vocabulary.value.ids(), Date.now())) return
-  triggerRef(study)
+  if (study.value.completedWordCount === null || !submit({ type: 'start', turn: study.value.turn })) return
   audioUnlocked = true
   speakAutomatically()
 }
@@ -238,12 +243,13 @@ function returnToStudy() {
   speakAutomatically()
 }
 
-function importWords(changes: VocabularyChange[]) {
-  const addedIds = vocabulary.value.apply(changes)
-  triggerRef(vocabulary)
-  if (addedIds.length) {
-    study.value.addNewIds(addedIds, Date.now())
-    triggerRef(study)
+async function leaveSession() {
+  try {
+    await signOut()
+    stopSpeech()
+    showImport.value = false
+  } catch {
+    notice.value = 'サインアウトできませんでした。接続を確認してください。'
   }
 }
 </script>
@@ -258,14 +264,25 @@ function importWords(changes: VocabularyChange[]) {
         type="button"
         aria-label="Automatic audio"
         :aria-pressed="audioEnabled"
-        :disabled="!audioSupported"
+        :disabled="!audioSupported || sessionStatus !== 'ready'"
         @click="toggleAudio"
       >
         <GlassIcon :name="audioEnabled ? 'sound' : 'mute'" />
       </button>
     </header>
 
-    <ImportPanel v-if="showImport" :vocabulary="vocabulary" @apply="importWords" @back="returnToStudy" />
+    <OwnerSignIn v-if="sessionStatus === 'signed-out'" :login="signIn" />
+    <section v-else-if="sessionStatus !== 'ready'" class="import-panel" aria-live="polite">
+      <p v-if="sessionStatus === 'loading'" lang="ja">学習状態を取得しています…</p>
+      <template v-else>
+        <p lang="ja">接続またはサーバーの設定を確認してください。</p>
+        <button class="primary-button" type="button" @click="openSession">Retry</button>
+      </template>
+    </section>
+    <template v-else-if="showImport">
+      <ImportPanel :before-import="beforeImport" :refresh-study="refresh" @back="returnToStudy" />
+      <button class="owner-signout" type="button" @click="leaveSession">Sign out</button>
+    </template>
 
     <section v-else aria-label="Study" @click="unlockAudio">
       <div class="prestige-heading">
@@ -303,17 +320,19 @@ function importWords(changes: VocabularyChange[]) {
         <div class="card-behind" aria-hidden="true" />
         <StudyCard
           :word="currentWord"
-          :page="study.page"
-          :last-seen="lastSeen"
+          :page="currentPage"
+          :last-seen="leaving?.lastSeen ?? lastSeen"
           :busy="busy"
           :prestige="study.stamps.length"
           :completed-word-count="study.completedWordCount"
+          :loading-word="Boolean(study.currentId)"
           :swipe="swipe"
           :class="{ 'instant-motion': dragging || resetMotion, 'leaving-card': busy }"
           :style="motion"
           @page="choosePage"
           @replay="replay"
           @start="nextPrestige"
+          @retry="prefetch(true)"
           @pointerdown="pointerDown"
           @pointermove="pointerMove"
           @pointerup="finishPointer"
@@ -341,5 +360,6 @@ function importWords(changes: VocabularyChange[]) {
         </button>
       </div>
     </section>
+    <p v-if="notice" class="sync-notice" role="status" lang="ja">{{ notice }}</p>
   </main>
 </template>

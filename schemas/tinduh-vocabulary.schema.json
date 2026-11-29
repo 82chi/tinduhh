@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Tinduh vocabulary JSONL record v1",
+  "description": "Apply this schema to each nonblank line. ADD is the default. UPDATE patches an existing word by id or word. Database identity and senseKey ownership are validated at import time.",
+  "type": "object",
+  "properties": {
+    "operation": { "enum": ["ADD", "UPDATE"], "default": "ADD" },
+    "id": { "$ref": "#/$defs/text" },
+    "word": { "$ref": "#/$defs/text" },
+    "ipa": { "type": ["string", "null"] },
+    "cefr": { "enum": ["A1", "A2", "B1", "B2", "C1", "C2", null] },
+    "sources": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/text" } },
+    "source": { "$ref": "#/$defs/text" },
+    "pos": { "$ref": "#/$defs/text" },
+    "senseKey": { "$ref": "#/$defs/text" },
+    "synonyms": { "$ref": "#/$defs/synonyms" },
+    "definition": { "type": ["string", "null"] },
+    "meaning": { "$ref": "#/$defs/text" },
+    "example": { "$ref": "#/$defs/text" },
+    "translation": { "$ref": "#/$defs/text" },
+    "exampleSource": { "type": ["string", "null"] },
+    "exampleType": { "$ref": "#/$defs/exampleType" },
+    "senses": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/sense" } }
+  },
+  "if": { "required": ["operation"], "properties": { "operation": { "const": "UPDATE" } } },
+  "then": { "anyOf": [{ "required": ["id"] }, { "required": ["word"] }] },
+  "else": {
+    "required": ["word"],
+    "anyOf": [{ "required": ["source"] }, { "required": ["sources"] }],
+    "if": { "required": ["senses"] },
+    "then": {
+      "properties": { "senses": { "items": { "required": ["synonyms", "meaning", "example", "translation"] } } },
+      "anyOf": [
+        { "required": ["pos"] },
+        { "properties": { "senses": { "items": { "required": ["pos"] } } } }
+      ]
+    },
+    "else": { "required": ["pos", "synonyms", "meaning", "example", "translation"] }
+  },
+  "$defs": {
+    "text": { "type": "string", "minLength": 1, "pattern": "\\S" },
+    "synonyms": { "type": "array", "items": { "type": "string" } },
+    "exampleType": { "enum": ["verified_quote", "inspired", "original", null] },
+    "sense": {
+      "type": "object",
+      "properties": {
+        "senseKey": { "$ref": "#/$defs/text" },
+        "pos": { "$ref": "#/$defs/text" },
+        "synonyms": { "$ref": "#/$defs/synonyms" },
+        "definition": { "type": ["string", "null"] },
+        "meaning": { "$ref": "#/$defs/text" },
+        "example": { "$ref": "#/$defs/text" },
+        "translation": { "$ref": "#/$defs/text" },
+        "exampleSource": { "type": ["string", "null"] },
+        "exampleType": { "$ref": "#/$defs/exampleType" }
+      }
+    }
+  }
+}

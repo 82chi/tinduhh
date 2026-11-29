@@ -13,6 +13,7 @@ export interface ImportPreview {
 
 const exampleTypes: readonly unknown[] = ['verified_quote', 'inspired', 'original']
 const senseFields = ['senseKey', 'pos', 'synonyms', 'definition', 'meaning', 'example', 'translation', 'exampleSource', 'exampleType']
+const encoder = new TextEncoder()
 
 function object(value: unknown, label: string): Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
@@ -25,13 +26,19 @@ function requiredText(value: unknown, label: string): string {
   if (typeof value !== 'string' || !value.trim()) {
     throw new Error(`${label} must be a non-empty string.`)
   }
-  return value.trim()
+  return optionalText(value, label)
 }
 
 function optionalText(value: unknown, label: string): string {
   if (value == null) return ''
   if (typeof value !== 'string') throw new Error(`${label} must be a string if provided.`)
+  if (value.includes('\0')) throw new Error(`${label} contains an invalid NUL character.`)
   return value.trim()
+}
+
+function databaseKey(value: string, label: string): string {
+  if (encoder.encode(value).length > 1024) throw new Error(`${label} exceeds 1,024 UTF-8 bytes.`)
+  return value
 }
 
 function parseSense(item: Record<string, unknown>, label: string, key: string, defaultPos: unknown, previous?: Sense): Sense {
@@ -48,7 +55,7 @@ function parseSense(item: Record<string, unknown>, label: string, key: string, d
   return {
     senseKey: key,
     pos: requiredText('pos' in item ? item.pos : previous?.pos ?? defaultPos, field('pos')),
-    synonyms: synonyms.map((synonym: string) => synonym.trim()).filter(Boolean),
+    synonyms: synonyms.map(synonym => optionalText(synonym, field('synonyms'))).filter(Boolean),
     definition: optionalText(value('definition'), field('definition')),
     meaning: requiredText(value('meaning'), field('meaning')),
     example: requiredText(value('example'), field('example')),
@@ -70,7 +77,7 @@ function parseSenses(item: Record<string, unknown>, previous: readonly Sense[] =
     const fallbackKey = previous.length
       ? (previous.length === 1 && patches.length === 1 ? previous[0]?.senseKey : undefined)
       : legacySenseKey(index)
-    const key = requiredText('senseKey' in patch ? patch.senseKey : fallbackKey, `${label}.senseKey`)
+    const key = databaseKey(requiredText('senseKey' in patch ? patch.senseKey : fallbackKey, `${label}.senseKey`), `${label}.senseKey`)
     if (patchedKeys.has(key)) throw new Error(`Duplicate senseKey: ${key}.`)
     patchedKeys.add(key)
     senses.set(key, parseSense(patch, label, key, item.pos, senses.get(key)))
@@ -97,13 +104,13 @@ function parseCefr(value: unknown): CefrLevel | null {
 
 function parseWord(item: Record<string, unknown>, previous?: VocabularyWord): VocabularyWord {
   const word = requiredText('word' in item ? item.word : previous?.word, 'word')
-  const normalizedWord = normalizeWord(word)
+  const normalizedWord = databaseKey(normalizeWord(word), 'normalized word')
   if (!normalizedWord) throw new Error('word is empty after normalization.')
   if (previous && normalizedWord !== previous.normalizedWord) {
     throw new Error('UPDATE cannot change the normalized word.')
   }
   return {
-    id: previous?.id ?? ('id' in item ? requiredText(item.id, 'id') : vocabularyId(normalizedWord)),
+    id: previous?.id ?? databaseKey('id' in item ? requiredText(item.id, 'id') : vocabularyId(normalizedWord), 'id'),
     word,
     normalizedWord,
     ipa: 'ipa' in item ? optionalText(item.ipa, 'ipa') : previous?.ipa ?? '',
@@ -111,6 +118,27 @@ function parseWord(item: Record<string, unknown>, previous?: VocabularyWord): Vo
     sources: parseSources(item, previous?.sources),
     senses: parseSenses(item, previous?.senses),
   }
+}
+
+export function importLookupKeys(raw: string) {
+  const ids = new Set<string>()
+  const words = new Set<string>()
+  for (const line of raw.replace(/^\uFEFF/u, '').split(/\r\n|\n|\r/u)) {
+    if (!line.trim()) continue
+    try {
+      const item: unknown = JSON.parse(line)
+      if (!item || typeof item !== 'object') continue
+      if ('id' in item && typeof item.id === 'string' && !item.id.includes('\0')) ids.add(item.id.trim())
+      if ('word' in item && typeof item.word === 'string' && !item.word.includes('\0')) {
+        const key = normalizeWord(item.word)
+        words.add(key)
+        ids.add(vocabularyId(key))
+      }
+    } catch {
+      // The line validator reports parsing errors with physical line numbers.
+    }
+  }
+  return { ids: [...ids], words: [...words] }
 }
 
 function selectUpdateTarget(item: Record<string, unknown>, vocabulary: VocabularyLookup): VocabularyWord {

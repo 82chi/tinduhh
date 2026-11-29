@@ -4,6 +4,7 @@ import { sampleWords } from '../app/data/sample'
 import { previewJsonl } from '../app/utils/jsonl'
 import { orderStudyIds, StudySession, type Decision } from '../app/utils/study'
 import { MemoryVocabulary } from '../app/utils/vocabulary'
+import { applyStudyCommand } from '../app/utils/study-contract'
 
 const [sample] = sampleWords
 assert.ok(sample)
@@ -13,6 +14,21 @@ const { senseKey: _senseKey, pos, ...legacyFields } = sense
 const legacy = (word: string) => ({ word, source: sample.sources[0], pos, ...legacyFields })
 const jsonl = (rows: object[]) => rows.map(row => JSON.stringify(row)).join('\n')
 const decide = (study: StudySession, answer: Decision, now: number) => assert.ok(study.decide(study.turn, answer, now))
+
+test('serialized checkpoints preserve Rewind and give deterministic Round replay', () => {
+  const original = new StudySession(['old', 'new'], 100)
+  decide(original, 'nope', 110)
+  const checkpoint = JSON.parse(JSON.stringify(original.snapshot()))
+  const restored = StudySession.restore(checkpoint)
+  const command = { id: 'same-request', revision: 1, at: 120, command: { type: 'vote', turn: original.turn, decision: 'nope' } } as const
+  assert.equal(applyStudyCommand(original, command), true)
+  assert.equal(applyStudyCommand(restored, command), true)
+  assert.deepEqual(restored.snapshot(), original.snapshot())
+  assert.equal(restored.round, 2)
+  assert.equal(restored.rewind(), true)
+  assert.equal(restored.currentId, 'new')
+  assert.deepEqual(restored.progressFor('new'), { lastSeenAt: 110, round: null, status: 'UNSEEN' })
+})
 
 function importRows(vocabulary: MemoryVocabulary, rows: object[]): string[] {
   const preview = previewJsonl(jsonl(rows), vocabulary)

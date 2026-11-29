@@ -1,0 +1,161 @@
+import { createHash } from 'node:crypto'
+import type { PoolClient } from 'pg'
+import { StudySession, type StudySnapshot } from '../../app/utils/study'
+import { applyStudyCommand, type ImportCounts, type StudyAck, type StudyRequest } from '../../app/utils/study-contract'
+
+interface StateRow {
+  revision: number
+  checkpoint_revision: number
+  audio_enabled: boolean
+}
+
+interface Receipt {
+  fingerprint: string
+  revision: number
+  outcome: ImportCounts | null
+}
+
+const checkpointInterval = 32
+let checkpointCache: { revision: number, state: StudySnapshot | null } | undefined
+
+export const fingerprint = (input: string) => createHash('sha256').update(input).digest('hex')
+
+export async function lockStudy(sql: PoolClient, write: boolean): Promise<StateRow> {
+  const result = await sql.query<StateRow>(
+    'SELECT revision, checkpoint_revision, audio_enabled FROM tinduh.study_state WHERE singleton ' +
+    (write ? 'FOR UPDATE' : 'FOR SHARE'),
+  )
+  const row = result.rows[0]
+  if (!row) throw createError({ statusCode: 503, statusMessage: 'Apply the database migrations first' })
+  return row
+}
+
+export async function loadStudy(sql: PoolClient, row: StateRow): Promise<StudySession> {
+  if (checkpointCache?.revision !== row.checkpoint_revision) {
+    const checkpoint = await sql.query<{ checkpoint: StudySnapshot | null }>(
+      'SELECT checkpoint FROM tinduh.study_state WHERE singleton',
+    )
+    checkpointCache = { revision: row.checkpoint_revision, state: checkpoint.rows[0]?.checkpoint ?? null }
+  }
+  const study = checkpointCache.state ? StudySession.restore(checkpointCache.state) : new StudySession([], Date.now())
+  if (row.revision > row.checkpoint_revision) {
+    const { rows } = await sql.query<{ command: StudyRequest }>(`
+      SELECT command FROM tinduh.request_receipts
+      WHERE revision > $1 AND revision <= $2 AND command IS NOT NULL ORDER BY revision
+    `, [row.checkpoint_revision, row.revision])
+    if (rows.length !== row.revision - row.checkpoint_revision) {
+      throw createError({ statusCode: 503, statusMessage: 'Study checkpoint is incomplete' })
+    }
+    for (const { command } of rows) {
+      if (!applyStudyCommand(study, command)) {
+        throw createError({ statusCode: 503, statusMessage: 'Study checkpoint could not be restored' })
+      }
+    }
+  }
+  return study
+}
+
+async function existingReceipt(sql: PoolClient, id: string, hash: string) {
+  const { rows } = await sql.query<Receipt>(
+    'SELECT fingerprint, revision, outcome FROM tinduh.request_receipts WHERE id = $1', [id],
+  )
+  const receipt = rows[0]
+  if (receipt && receipt.fingerprint !== hash) {
+    throw createError({ statusCode: 409, statusMessage: 'Request ID is already used for different data' })
+  }
+  return receipt
+}
+
+async function saveStudy(sql: PoolClient, row: StateRow, study: StudySession, options: {
+  id: string
+  hash: string
+  at: number
+  command?: StudyRequest
+  outcome?: ImportCounts
+  audioEnabled?: boolean
+}) {
+  const revision = row.revision + 1
+  const checkpoint = !options.command || options.command.command.type === 'start' ||
+    revision - row.checkpoint_revision >= checkpointInterval
+  await sql.query(`
+    UPDATE tinduh.study_state SET revision = $1, audio_enabled = $2, updated_at = now(),
+      checkpoint_revision = CASE WHEN $3 THEN $1 ELSE checkpoint_revision END,
+      checkpoint = CASE WHEN $3 THEN $4::jsonb ELSE checkpoint END
+    WHERE singleton
+  `, [revision, options.audioEnabled ?? row.audio_enabled, checkpoint, checkpoint ? JSON.stringify(study.snapshot()) : null])
+  await sql.query(`
+    INSERT INTO tinduh.request_receipts (id, fingerprint, revision, happened_at, command, outcome)
+    VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb)
+  `, [options.id, options.hash, revision, new Date(options.at),
+    checkpoint ? null : JSON.stringify(options.command), options.outcome ? JSON.stringify(options.outcome) : null])
+  return revision
+}
+
+async function writeProgress(sql: PoolClient, study: StudySession, ids: (string | undefined)[]) {
+  const progress = [...new Set(ids)].flatMap((id) => {
+    if (id === undefined) return []
+    const current = study.progressFor(id)
+    return [{
+      word_id: id, status: current.status, last_answered_round: current.round,
+      last_seen_at: current.lastSeenAt === null ? null : new Date(current.lastSeenAt).toISOString(),
+    }]
+  })
+  if (!progress.length) return
+  await sql.query(`
+    INSERT INTO tinduh.word_progress (word_id, prestige_number, status, last_seen_at, last_answered_round)
+    SELECT word_id, $2, status, last_seen_at, last_answered_round
+      FROM jsonb_to_recordset($1::jsonb) AS item(word_id text, status text, last_seen_at timestamptz, last_answered_round integer)
+    ON CONFLICT (word_id) DO UPDATE SET prestige_number = excluded.prestige_number, status = excluded.status,
+      last_seen_at = excluded.last_seen_at, last_answered_round = excluded.last_answered_round
+  `, [JSON.stringify(progress), study.prestigeNumber])
+}
+
+export async function recordStudyRequest(sql: PoolClient, request: StudyRequest): Promise<StudyAck> {
+  const row = await lockStudy(sql, true)
+  const hash = fingerprint('study\0' + JSON.stringify(request))
+  const receipt = await existingReceipt(sql, request.id, hash)
+  if (receipt) return { appliedRevision: receipt.revision, revision: row.revision }
+  if (row.revision !== request.revision) throw createError({ statusCode: 409, statusMessage: 'Study changed on another session' })
+  const study = await loadStudy(sql, row)
+  const current = study.currentId
+  const stampCount = study.stamps.length
+  const command = request.command
+  const ids = command.type === 'start' ? await allVocabularyIds(sql) : undefined
+  if (!applyStudyCommand(study, request, ids)) throw createError({ statusCode: 409, statusMessage: 'Study card has changed' })
+  if (command.type === 'vote' || command.type === 'rewind' || command.type === 'start') {
+    await writeProgress(sql, study, [current, study.currentId])
+  }
+  if (study.stamps.length < stampCount) {
+    await sql.query('DELETE FROM tinduh.prestige_stamps WHERE prestige_number = $1', [stampCount])
+  } else if (study.stamps.length > stampCount) {
+    const stamp = study.stamps.at(-1)!
+    await sql.query('INSERT INTO tinduh.prestige_stamps VALUES ($1, $2, $3)',
+      [study.stamps.length, new Date(stamp.completedAt), stamp.wordCount])
+  }
+  const revision = await saveStudy(sql, row, study, {
+    id: request.id, hash, at: request.at, command: request,
+    audioEnabled: command.type === 'audio' ? command.enabled : undefined,
+  })
+  return { appliedRevision: revision, revision }
+}
+
+export async function recordImport(sql: PoolClient, id: string, raw: string): Promise<ImportCounts> {
+  const row = await lockStudy(sql, true)
+  const hash = fingerprint('import\0' + raw)
+  const receipt = await existingReceipt(sql, id, hash)
+  if (receipt?.outcome) return receipt.outcome
+  const plan = await importPlan(sql, raw)
+  const outcome = { added: 0, updated: 0, duplicates: plan.duplicates, errors: plan.errors }
+  if (plan.errors.length || !plan.changes.length) return outcome
+  const study = await loadStudy(sql, row)
+  const before = study.currentId
+  const { newIds, updated } = await writeVocabulary(sql, plan.changes)
+  outcome.added = newIds.length
+  outcome.updated = updated
+  outcome.duplicates += plan.added - newIds.length
+  const at = Date.now()
+  study.addNewIds(newIds, at)
+  if (before !== study.currentId) await writeProgress(sql, study, [study.currentId])
+  await saveStudy(sql, row, study, { id, hash, at, outcome })
+  return outcome
+}

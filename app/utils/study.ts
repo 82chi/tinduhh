@@ -16,6 +16,11 @@ interface Stamp {
   wordCount: number
 }
 
+interface Answer {
+  decision: Decision
+  round: number
+}
+
 interface Rewind {
   queue: Queue
   retry: string[]
@@ -26,12 +31,29 @@ interface Rewind {
   round: number
   stampCount: number
   nextEncounter: Encounter | null
+  previousAnswer: Answer | null
 }
 
-export function orderStudyIds(ids: readonly string[], seenAt?: ReadonlyMap<string, number>): string[] {
+export interface StudySnapshot {
+  queue: Queue
+  retry: string[]
+  matched: string[]
+  seenAt: [string, number][]
+  answers: [string, Answer][]
+  previousSeenAt: number | null
+  round: number
+  stamps: Stamp[]
+  knownWordCount: number
+  completedWordCount: number | null
+  page: CardPage
+  turn: number
+  rewind: (Omit<Rewind, 'queue'> & { queue: { ids: readonly string[] | null, cursor: number } }) | null
+}
+
+export function orderStudyIds(ids: readonly string[], seenAt?: ReadonlyMap<string, number>, random = Math.random): string[] {
   const keys = [...ids]
   for (let index = keys.length - 1; index > 0; index--) {
-    const other = Math.floor(Math.random() * (index + 1))
+    const other = Math.floor(random() * (index + 1))
     const currentKey = keys[index]
     const otherKey = keys[other]
     if (currentKey !== undefined && otherKey !== undefined) {
@@ -57,6 +79,7 @@ export class StudySession {
   #retry: string[] = []
   #matched = new Set<string>()
   #seenAt = new Map<string, number>()
+  #answers = new Map<string, Answer>()
   #previousSeenAt: number | null = null
   #round = 1
   #stamps: Stamp[] = []
@@ -83,12 +106,67 @@ export class StudySession {
   get matchedCount(): number { return this.#matched.size }
   get total(): number { return this.#completedWordCount ?? this.#knownWordCount }
   get percent(): number { return this.total ? 100 * this.matchedCount / this.total : 0 }
+  get prestigeNumber(): number { return this.#stamps.length + Number(this.#completedWordCount === null) }
+
+  nextCardIds(count: number): string[] {
+    const { ids, cursor } = this.#queue
+    const next = ids.slice(cursor, cursor + count)
+    next.push(...this.#retry.slice(0, count - next.length))
+    if (this.#rewind) next.push(this.#rewind.answeredId)
+    return [...new Set(next)]
+  }
+
+  progressFor(id: string) {
+    const answer = this.#answers.get(id)
+    return {
+      lastSeenAt: this.#seenAt.get(id) ?? null,
+      round: answer?.round ?? null,
+      status: answer ? answer.decision === 'dope' ? 'DOPE' : 'NOPE' : 'UNSEEN',
+    }
+  }
+
+  snapshot(): StudySnapshot {
+    const rewind = this.#rewind
+    return {
+      queue: this.#queue, retry: [...this.#retry], matched: [...this.#matched],
+      seenAt: [...this.#seenAt], answers: [...this.#answers],
+      previousSeenAt: this.#previousSeenAt, round: this.#round, stamps: [...this.#stamps],
+      knownWordCount: this.#knownWordCount, completedWordCount: this.#completedWordCount,
+      page: this.#page, turn: this.#turn,
+      rewind: rewind ? {
+        ...rewind, retry: [...rewind.retry],
+        queue: { ids: rewind.queue.ids === this.#queue.ids ? null : rewind.queue.ids, cursor: rewind.queue.cursor },
+      } : null,
+    }
+  }
+
+  static restore(snapshot: StudySnapshot): StudySession {
+    const session = new StudySession([], 0)
+    session.#queue = { ...snapshot.queue }
+    session.#retry = [...snapshot.retry]
+    session.#matched = new Set(snapshot.matched)
+    session.#seenAt = new Map(snapshot.seenAt)
+    session.#answers = new Map(snapshot.answers)
+    session.#previousSeenAt = snapshot.previousSeenAt
+    session.#round = snapshot.round
+    session.#stamps = [...snapshot.stamps]
+    session.#knownWordCount = snapshot.knownWordCount
+    session.#completedWordCount = snapshot.completedWordCount
+    session.#page = snapshot.page
+    session.#turn = snapshot.turn
+    const rewind = snapshot.rewind
+    session.#rewind = rewind ? {
+      ...rewind, retry: [...rewind.retry],
+      queue: { ids: rewind.queue.ids ?? snapshot.queue.ids, cursor: rewind.queue.cursor },
+    } : null
+    return session
+  }
 
   setPage(page: CardPage) {
     this.#page = page
   }
 
-  decide(turn: number, decision: Decision, now: number): boolean {
+  decide(turn: number, decision: Decision, now: number, random = Math.random): boolean {
     const current = this.currentId
     if (current === undefined || turn !== this.#turn) return false
 
@@ -103,13 +181,15 @@ export class StudySession {
       round: this.#round,
       stampCount: this.#stamps.length,
       nextEncounter: null,
+      previousAnswer: this.#answers.get(current) ?? null,
     }
+    this.#answers.set(current, { decision, round: this.#round })
     if (decision === 'dope') this.#matched.add(current)
     else this.#retry.push(current)
     this.#queue = { ids: this.#queue.ids, cursor: this.#queue.cursor + 1 }
     if (this.currentId === undefined) {
       if (this.#retry.length) {
-        this.#queue = { ids: orderStudyIds(this.#retry, this.#seenAt), cursor: 0 }
+        this.#queue = { ids: orderStudyIds(this.#retry, this.#seenAt, random), cursor: 0 }
         this.#retry = []
         this.#round++
       } else {
@@ -131,6 +211,8 @@ export class StudySession {
     this.#retry = rewind.retry
     this.#retry.length = rewind.retryLength
     if (rewind.decision === 'dope') this.#matched.delete(rewind.answeredId)
+    if (rewind.previousAnswer) this.#answers.set(rewind.answeredId, rewind.previousAnswer)
+    else this.#answers.delete(rewind.answeredId)
     if (rewind.nextEncounter) {
       const { id, previousSeenAt } = rewind.nextEncounter
       if (previousSeenAt === null) this.#seenAt.delete(id)
@@ -146,11 +228,12 @@ export class StudySession {
     return true
   }
 
-  startNextPrestige(ids: readonly string[], now: number): boolean {
+  startNextPrestige(ids: readonly string[], now: number, random = Math.random): boolean {
     if (this.#completedWordCount === null) return false
-    this.#queue = { ids: orderStudyIds(ids, this.#seenAt), cursor: 0 }
+    this.#queue = { ids: orderStudyIds(ids, this.#seenAt, random), cursor: 0 }
     this.#retry = []
     this.#matched.clear()
+    this.#answers.clear()
     this.#knownWordCount = ids.length
     this.#round = 1
     this.#completedWordCount = null

@@ -9,6 +9,7 @@ const props = defineProps<{
   busy: boolean
   prestige: number
   completedWordCount: number | null
+  loadingWord: boolean
   swipe: number
 }>()
 
@@ -16,6 +17,7 @@ defineEmits<{
   page: [page: CardPage]
   replay: []
   start: []
+  retry: []
 }>()
 
 const pages = [
@@ -95,9 +97,18 @@ const sources = computed(() => props.word?.sources.join(' · '))
           <div class="medal" aria-hidden="true">P{{ prestige }}</div>
           <div class="word-title completion-title">It's a Match!</div>
           <div class="word-secondary">{{ completedWordCount.toLocaleString('en-US') }} / {{ completedWordCount.toLocaleString('en-US') }} words matched</div>
-          <button class="primary-button start-button" type="button" @click="$emit('start')">Start next Prestige</button>
+          <button class="primary-button start-button" type="button" :disabled="busy" @click="$emit('start')">Start next Prestige</button>
         </div>
       </div>
     </template>
+    <div v-else class="card-scroll completion-scroll">
+      <div class="card-content">
+        <template v-if="loadingWord">
+          <p class="word-secondary" lang="ja">カードを取得しています。</p>
+          <button class="primary-button start-button" type="button" @click="$emit('retry')">Retry</button>
+        </template>
+        <p v-else class="word-secondary" lang="ja">MODEからJSONLファイルまたはテキストを登録してください。</p>
+      </div>
+    </div>
   </article>
 </template>
