@@ -1,6 +1,12 @@
-import { normalizeWord, type VocabularyWord } from '../utils/vocabulary'
+import { legacySenseKey, normalizeWord, vocabularyId, type Sense, type VocabularyWord } from '../utils/vocabulary'
 
-const samples: Omit<VocabularyWord, 'normalizedWord'>[] = [
+const samples: {
+  word: string
+  pos: string
+  ipa: string
+  source: string
+  senses: Omit<Sense, 'senseKey' | 'pos'>[]
+}[] = [
   {
     word: 'mitigate',
     pos: 'verb',
@@ -78,7 +84,18 @@ const samples: Omit<VocabularyWord, 'normalizedWord'>[] = [
   },
 ]
 
-export const sampleWords = samples.map(word => ({ ...word, normalizedWord: normalizeWord(word.word) }))
+export const sampleWords: VocabularyWord[] = samples.map(({ word, ipa, source, pos, senses }) => {
+  const normalizedWord = normalizeWord(word)
+  return {
+    id: vocabularyId(normalizedWord),
+    word,
+    normalizedWord,
+    ipa,
+    cefr: null,
+    sources: [source],
+    senses: senses.map((sense, index) => ({ ...sense, senseKey: legacySenseKey(index), pos })),
+  }
+})
 
 export const importSample = [
   {

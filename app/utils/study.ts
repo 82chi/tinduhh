@@ -1,26 +1,35 @@
-import type { VocabularyWord } from './vocabulary'
-
 export type CardPage = 1 | 2 | 3 | 4
 export type Decision = 'dope' | 'nope'
 
-interface StudyProgress {
-  queue: string[]
+interface Queue {
+  ids: readonly string[]
+  cursor: number
+}
+
+interface Encounter {
+  id: string
+  previousSeenAt: number | null
+}
+
+interface Stamp {
+  completedAt: number
+  wordCount: number
+}
+
+interface Rewind {
+  queue: Queue
   retry: string[]
-  matched: Set<string>
-  seenAt: Map<string, number>
+  retryLength: number
+  answeredId: string
+  decision: Decision
   previousSeenAt: number | null
   round: number
-  stamps: { completedAt: number, wordCount: number }[]
-  completedWordCount: number | null
+  stampCount: number
+  nextEncounter: Encounter | null
 }
 
-export interface StudyState extends StudyProgress {
-  words: VocabularyWord[]
-  page: CardPage
-  rewind: StudyProgress | null
-}
-
-function order(keys: string[], seenAt: ReadonlyMap<string, number>): string[] {
+export function orderStudyIds(ids: readonly string[], seenAt?: ReadonlyMap<string, number>): string[] {
+  const keys = [...ids]
   for (let index = keys.length - 1; index > 0; index--) {
     const other = Math.floor(Math.random() * (index + 1))
     const currentKey = keys[index]
@@ -30,99 +39,147 @@ function order(keys: string[], seenAt: ReadonlyMap<string, number>): string[] {
       keys[other] = currentKey
     }
   }
-  return keys.sort((first, second) =>
-    (seenAt.get(first) ?? -1) - (seenAt.get(second) ?? -1),
-  )
+  if (seenAt?.size) {
+    keys.sort((first, second) => (seenAt.get(first) ?? -1) - (seenAt.get(second) ?? -1))
+  }
+  return keys
 }
 
-function encounter(state: StudyState, now: number): StudyState {
-  const key = state.queue[0]
-  if (key === undefined) return { ...state, previousSeenAt: null }
+function insertAfterCurrent(queue: Queue, ids: readonly string[]): Queue {
   return {
-    ...state,
-    previousSeenAt: state.seenAt.get(key) ?? null,
-    seenAt: new Map(state.seenAt).set(key, now),
+    ids: [...queue.ids.slice(queue.cursor, queue.cursor + 1), ...ids, ...queue.ids.slice(queue.cursor + 1)],
+    cursor: 0,
   }
 }
 
-export function createStudy(words: VocabularyWord[], now: number): StudyState {
-  const seenAt = new Map<string, number>()
-  return encounter({
-    words: [...words],
-    queue: order(words.map(word => word.normalizedWord), seenAt),
-    retry: [],
-    matched: new Set(),
-    seenAt,
-    previousSeenAt: null,
-    round: 1,
-    stamps: [],
-    completedWordCount: null,
-    page: 1,
-    rewind: null,
-  }, now)
-}
+export class StudySession {
+  #queue: Queue
+  #retry: string[] = []
+  #matched = new Set<string>()
+  #seenAt = new Map<string, number>()
+  #previousSeenAt: number | null = null
+  #round = 1
+  #stamps: Stamp[] = []
+  #knownWordCount: number
+  #completedWordCount: number | null = null
+  #page: CardPage = 1
+  #turn = 0
+  #rewind: Rewind | null = null
 
-export function decide(state: StudyState, decision: Decision, now: number): StudyState {
-  const [current, ...remaining] = state.queue
-  if (current === undefined || state.completedWordCount !== null) return state
-
-  const { queue, retry, matched, seenAt, previousSeenAt, round, stamps, completedWordCount } = state
-  const next: StudyState = {
-    ...state,
-    queue: remaining,
-    retry: decision === 'nope' ? [...retry, current] : retry,
-    matched: decision === 'dope' ? new Set(matched).add(current) : matched,
-    page: 1,
-    rewind: { queue, retry, matched, seenAt, previousSeenAt, round, stamps, completedWordCount },
+  constructor(orderedIds: readonly string[], now: number) {
+    this.#queue = { ids: orderedIds, cursor: 0 }
+    this.#knownWordCount = orderedIds.length
+    this.#encounter(now)
   }
-  if (!remaining.length) {
-    if (next.retry.length) {
-      next.queue = order([...next.retry], seenAt)
-      next.retry = []
-      next.round++
-    } else {
-      next.completedWordCount = state.words.length
-      next.stamps = [...stamps, { completedAt: now, wordCount: state.words.length }]
+
+  get currentId(): string | undefined { return this.#queue.ids[this.#queue.cursor] }
+  get round(): number { return this.#round }
+  get page(): CardPage { return this.#page }
+  get turn(): number { return this.#turn }
+  get canRewind(): boolean { return this.#rewind !== null }
+  get previousSeenAt(): number | null { return this.#previousSeenAt }
+  get stamps(): readonly Stamp[] { return this.#stamps }
+  get completedWordCount(): number | null { return this.#completedWordCount }
+  get matchedCount(): number { return this.#matched.size }
+  get total(): number { return this.#completedWordCount ?? this.#knownWordCount }
+  get percent(): number { return this.total ? 100 * this.matchedCount / this.total : 0 }
+
+  setPage(page: CardPage) {
+    this.#page = page
+  }
+
+  decide(turn: number, decision: Decision, now: number): boolean {
+    const current = this.currentId
+    if (current === undefined || turn !== this.#turn) return false
+
+    // A decision changes one queue cursor, one answer and at most one seen timestamp.
+    const rewind: Rewind = {
+      queue: this.#queue,
+      retry: this.#retry,
+      retryLength: this.#retry.length,
+      answeredId: current,
+      decision,
+      previousSeenAt: this.#previousSeenAt,
+      round: this.#round,
+      stampCount: this.#stamps.length,
+      nextEncounter: null,
+    }
+    if (decision === 'dope') this.#matched.add(current)
+    else this.#retry.push(current)
+    this.#queue = { ids: this.#queue.ids, cursor: this.#queue.cursor + 1 }
+    if (this.currentId === undefined) {
+      if (this.#retry.length) {
+        this.#queue = { ids: orderStudyIds(this.#retry, this.#seenAt), cursor: 0 }
+        this.#retry = []
+        this.#round++
+      } else {
+        this.#completedWordCount = this.#knownWordCount
+        this.#stamps.push({ completedAt: now, wordCount: this.#knownWordCount })
+      }
+    }
+    this.#page = 1
+    this.#turn++
+    rewind.nextEncounter = this.#encounter(now)
+    this.#rewind = rewind
+    return true
+  }
+
+  rewind(): boolean {
+    const rewind = this.#rewind
+    if (!rewind) return false
+    this.#queue = rewind.queue
+    this.#retry = rewind.retry
+    this.#retry.length = rewind.retryLength
+    if (rewind.decision === 'dope') this.#matched.delete(rewind.answeredId)
+    if (rewind.nextEncounter) {
+      const { id, previousSeenAt } = rewind.nextEncounter
+      if (previousSeenAt === null) this.#seenAt.delete(id)
+      else this.#seenAt.set(id, previousSeenAt)
+    }
+    this.#previousSeenAt = rewind.previousSeenAt
+    this.#round = rewind.round
+    this.#stamps.length = rewind.stampCount
+    this.#completedWordCount = null
+    this.#page = 1
+    this.#turn++
+    this.#rewind = null
+    return true
+  }
+
+  startNextPrestige(ids: readonly string[], now: number): boolean {
+    if (this.#completedWordCount === null) return false
+    this.#queue = { ids: orderStudyIds(ids, this.#seenAt), cursor: 0 }
+    this.#retry = []
+    this.#matched.clear()
+    this.#knownWordCount = ids.length
+    this.#round = 1
+    this.#completedWordCount = null
+    this.#page = 1
+    this.#turn++
+    this.#rewind = null
+    this.#encounter(now)
+    return true
+  }
+
+  addNewIds(ids: readonly string[], now: number) {
+    if (!ids.length) return
+    const ordered = orderStudyIds(ids)
+    this.#knownWordCount += ordered.length
+    if (this.#rewind) this.#rewind.queue = insertAfterCurrent(this.#rewind.queue, ordered)
+    if (this.#completedWordCount !== null) return
+    const wasEmpty = this.currentId === undefined
+    this.#queue = insertAfterCurrent(this.#queue, ordered)
+    if (wasEmpty) {
+      this.#turn++
+      this.#encounter(now)
     }
   }
-  return encounter(next, now)
-}
 
-export function rewindDecision(state: StudyState): StudyState {
-  return state.rewind ? { ...state, ...state.rewind, page: 1, rewind: null } : state
-}
-
-export function startNextPrestige(state: StudyState, now: number): StudyState {
-  if (state.completedWordCount === null) return state
-  return encounter({
-    ...state,
-    queue: order(state.words.map(word => word.normalizedWord), state.seenAt),
-    retry: [],
-    matched: new Set(),
-    round: 1,
-    completedWordCount: null,
-    page: 1,
-    rewind: null,
-  }, now)
-}
-
-export function addWords(state: StudyState, incoming: VocabularyWord[], now: number): StudyState {
-  const keys = new Set(state.words.map(word => word.normalizedWord))
-  const added = incoming.filter((word) => {
-    if (keys.has(word.normalizedWord)) return false
-    keys.add(word.normalizedWord)
-    return true
-  })
-  if (!added.length) return state
-
-  const newKeys = order(added.map(word => word.normalizedWord), state.seenAt)
-  const insertAfterCurrent = (queue: string[]) => [...queue.slice(0, 1), ...newKeys, ...queue.slice(1)]
-  const rewind = state.rewind
-    ? { ...state.rewind, queue: insertAfterCurrent(state.rewind.queue) }
-    : null
-  const next = { ...state, words: [...state.words, ...added], rewind }
-
-  if (state.completedWordCount !== null) return next
-  next.queue = insertAfterCurrent(state.queue)
-  return state.queue.length ? next : encounter(next, now)
+  #encounter(now: number): Encounter | null {
+    const id = this.currentId
+    this.#previousSeenAt = id === undefined ? null : this.#seenAt.get(id) ?? null
+    if (id === undefined) return null
+    this.#seenAt.set(id, now)
+    return { id, previousSeenAt: this.#previousSeenAt }
+  }
 }

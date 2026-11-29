@@ -2,7 +2,7 @@
 import type { CardPage } from '../utils/study'
 import type { VocabularyWord } from '../utils/vocabulary'
 
-defineProps<{
+const props = defineProps<{
   word: VocabularyWord | undefined
   page: CardPage
   lastSeen: string
@@ -24,10 +24,12 @@ const pages = [
   { number: 3, label: 'MEANING' },
   { number: 4, label: 'CONTEXT' },
 ] as const
+const partsOfSpeech = computed(() => [...new Set(props.word?.senses.map(sense => sense.pos))])
+const sources = computed(() => props.word?.sources.join(' · '))
 </script>
 
 <template>
-  <article class="word-card" aria-label="Word card">
+  <article class="word-card" aria-label="Word card" :data-word-id="word?.id">
     <template v-if="word">
       <div class="page-indicators">
         <button
@@ -44,15 +46,16 @@ const pages = [
       <span aria-hidden="true" class="swipe-mark swipe-dope" :style="{ opacity: Math.max(0, swipe) }">DOPE</span>
       <span aria-hidden="true" class="swipe-mark swipe-nope" :style="{ opacity: Math.max(0, -swipe) }">NOPE</span>
 
-      <div :key="`${word.normalizedWord}-${page}`" class="card-scroll">
+      <div :key="`${word.id}-${page}`" class="card-scroll">
         <div class="card-content">
           <template v-if="page === 1">
             <div class="word-title">{{ word.word }}</div>
-            <div class="word-pos">{{ word.pos }}</div>
+            <div class="word-pos">{{ partsOfSpeech.join(' · ') }}</div>
             <div v-if="word.ipa" class="word-secondary">{{ word.ipa }}</div>
           </template>
           <div v-else class="senses" :class="`senses-page-${page}`">
-            <section v-for="(sense, index) in word.senses" :key="index" class="word-sense">
+            <section v-for="sense in word.senses" :key="sense.senseKey" class="word-sense">
+              <div v-if="partsOfSpeech.length > 1" class="word-secondary">{{ sense.pos }}</div>
               <template v-if="page === 2">
                 <div v-if="sense.synonyms.length" class="sense-title">{{ sense.synonyms.join(' · ') }}</div>
                 <div v-if="sense.definition" class="word-secondary definition">{{ sense.definition }}</div>
@@ -81,7 +84,7 @@ const pages = [
         </div>
       </div>
       <footer class="card-meta">
-        <div class="meta-line"><GlassIcon name="book" /><span>From: {{ word.source }}</span></div>
+        <div class="meta-line"><GlassIcon name="book" /><span :title="sources">From: {{ sources }}</span></div>
         <div class="meta-line"><GlassIcon name="time" /><span>Last seen: {{ lastSeen }}</span></div>
       </footer>
     </template>

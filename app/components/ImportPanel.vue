@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { importSample } from '../data/sample'
 import { previewJsonl, type ImportPreview } from '../utils/jsonl'
-import type { VocabularyWord } from '../utils/vocabulary'
+import type { VocabularyChange, VocabularyLookup } from '../utils/vocabulary'
 
-const props = defineProps<{ keysInStudy: readonly string[] }>()
-const emit = defineEmits<{ add: [words: VocabularyWord[]], back: [] }>()
+const props = defineProps<{ vocabulary: VocabularyLookup }>()
+const emit = defineEmits<{ apply: [changes: VocabularyChange[]], back: [] }>()
 
 const raw = ref('')
 const preview = shallowRef<ImportPreview | null>(null)
@@ -51,18 +51,21 @@ async function readFile(event: Event) {
 
 function review() {
   message.value = ''
-  preview.value = previewJsonl(raw.value, props.keysInStudy)
+  preview.value = previewJsonl(raw.value, props.vocabulary)
 }
 
-function add() {
-  const result = previewJsonl(raw.value, props.keysInStudy)
-  if (!result.words.length || result.errors.length) {
+function apply() {
+  const result = previewJsonl(raw.value, props.vocabulary)
+  if (!result.changes.length || result.errors.length) {
     preview.value = result
     return
   }
-  emit('add', result.words)
+  emit('apply', result.changes)
   setRaw('')
-  message.value = `${result.words.length.toLocaleString('en-US')}単語を追加しました。`
+  const counts = []
+  if (result.added) counts.push(`${result.added.toLocaleString('en-US')}単語を追加`)
+  if (result.updated) counts.push(`${result.updated.toLocaleString('en-US')}単語を更新`)
+  message.value = `${counts.join('、')}しました。`
 }
 </script>
 
@@ -100,22 +103,26 @@ function add() {
       </button>
 
       <div v-if="preview" class="import-result">
-        <div class="import-stats" aria-live="polite">
-          <div><b class="new-count">{{ preview.words.length.toLocaleString('en-US') }}</b>NEW</div>
+        <div class="import-stats" :class="{ 'with-updates': preview.updated }" aria-live="polite">
+          <div><b class="new-count">{{ preview.added.toLocaleString('en-US') }}</b>NEW</div>
+          <div v-if="preview.updated"><b class="updated-count">{{ preview.updated.toLocaleString('en-US') }}</b>UPDATED</div>
           <div><b class="duplicate-count">{{ preview.duplicates.toLocaleString('en-US') }}</b>DUPLICATES</div>
           <div><b class="error-count">{{ preview.errors.length.toLocaleString('en-US') }}</b>ERRORS</div>
         </div>
         <ul v-if="preview.errors.length" class="import-errors" aria-label="Import errors">
           <li v-for="error in preview.errors" :key="error.line">Line {{ error.line }} · {{ error.message }}</li>
         </ul>
-        <p v-else-if="!preview.words.length" lang="ja">追加対象の単語はありません。</p>
+        <p v-else-if="!preview.changes.length" lang="ja">追加・更新の対象はありません。</p>
         <button
           class="primary-button"
           type="button"
-          :disabled="!preview.words.length || preview.errors.length > 0"
-          @click="add"
+          :disabled="!preview.changes.length || preview.errors.length > 0"
+          @click="apply"
         >
-          Add {{ preview.words.length.toLocaleString('en-US') }} {{ preview.words.length === 1 ? 'word' : 'words' }}
+          <template v-if="preview.updated">
+            Apply {{ preview.changes.length.toLocaleString('en-US') }} {{ preview.changes.length === 1 ? 'change' : 'changes' }}
+          </template>
+          <template v-else>Add {{ preview.added.toLocaleString('en-US') }} {{ preview.added === 1 ? 'word' : 'words' }}</template>
         </button>
       </div>
       <p v-if="message" class="import-success" role="status" lang="ja">{{ message }}</p>

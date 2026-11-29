@@ -1,16 +1,17 @@
 <script setup lang="ts">
 import type { CSSProperties } from 'vue'
 import { sampleWords } from './data/sample'
-import { addWords, createStudy, decide, rewindDecision, startNextPrestige, type CardPage, type Decision } from './utils/study'
-import type { VocabularyWord } from './utils/vocabulary'
+import { orderStudyIds, StudySession, type CardPage, type Decision } from './utils/study'
+import { MemoryVocabulary, type VocabularyChange } from './utils/vocabulary'
 
-const study = useState('tinduh-study', () => createStudy(sampleWords, Date.now()))
-const vocabulary = computed(() => study.value.words)
-const wordsByKey = computed(() => new Map(vocabulary.value.map(word => [word.normalizedWord, word])))
-const knownKeys = computed(() => [...wordsByKey.value.keys()])
-const currentWord = computed(() => wordsByKey.value.get(study.value.queue[0] ?? ''))
-const matchTotal = computed(() => study.value.completedWordCount ?? study.value.words.length)
-const matchPercent = computed(() => matchTotal.value ? 100 * study.value.matched.size / matchTotal.value : 0)
+const vocabulary = shallowRef(new MemoryVocabulary(sampleWords))
+const initialIds = useState('tinduh-initial-word-order', () => orderStudyIds(vocabulary.value.ids()))
+const study = shallowRef(new StudySession(initialIds.value, Date.now()))
+const currentWord = computed(() => {
+  const id = study.value.currentId
+  return id === undefined ? undefined : vocabulary.value.get(id)
+})
+const matchPercent = computed(() => study.value.percent)
 const stampSlots = computed(() => {
   const first = Math.max(0, study.value.stamps.length - 4)
   return Array.from({ length: 5 }, (_, offset) => {
@@ -144,7 +145,8 @@ function choosePage(page: CardPage) {
     unlockAudio()
     return
   }
-  study.value = { ...study.value, page }
+  study.value.setPage(page)
+  triggerRef(study)
   haptic()
   audioUnlocked = true
   speakAutomatically()
@@ -152,6 +154,7 @@ function choosePage(page: CardPage) {
 
 function vote(decision: Decision) {
   if (busy.value || !currentWord.value || showImport.value) return
+  const turn = study.value.turn
   audioUnlocked = true
   pointer = null
   dragging.value = false
@@ -160,7 +163,7 @@ function vote(decision: Decision) {
   exit.value = decision
   const duration = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 250
   voteTimer = setTimeout(() => {
-    study.value = decide(study.value, decision, Date.now())
+    if (study.value.decide(turn, decision, Date.now())) triggerRef(study)
     resetMotion.value = true
     exit.value = null
     offset.value = 0
@@ -172,15 +175,16 @@ function vote(decision: Decision) {
 }
 
 function rewind() {
-  if (busy.value || !study.value.rewind) return
-  study.value = rewindDecision(study.value)
+  if (busy.value || !study.value.rewind()) return
+  triggerRef(study)
   haptic()
   audioUnlocked = true
   speakAutomatically()
 }
 
 function nextPrestige() {
-  study.value = startNextPrestige(study.value, Date.now())
+  if (!study.value.startNextPrestige(vocabulary.value.ids(), Date.now())) return
+  triggerRef(study)
   audioUnlocked = true
   speakAutomatically()
 }
@@ -234,8 +238,13 @@ function returnToStudy() {
   speakAutomatically()
 }
 
-function importWords(words: VocabularyWord[]) {
-  study.value = addWords(study.value, words, Date.now())
+function importWords(changes: VocabularyChange[]) {
+  const addedIds = vocabulary.value.apply(changes)
+  triggerRef(vocabulary)
+  if (addedIds.length) {
+    study.value.addNewIds(addedIds, Date.now())
+    triggerRef(study)
+  }
 }
 </script>
 
@@ -256,7 +265,7 @@ function importWords(words: VocabularyWord[]) {
       </button>
     </header>
 
-    <ImportPanel v-if="showImport" :keys-in-study="knownKeys" @add="importWords" @back="returnToStudy" />
+    <ImportPanel v-if="showImport" :vocabulary="vocabulary" @apply="importWords" @back="returnToStudy" />
 
     <section v-else aria-label="Study" @click="unlockAudio">
       <div class="prestige-heading">
@@ -285,7 +294,7 @@ function importWords(words: VocabularyWord[]) {
         <div class="match-fill" :style="{ width: `${matchPercent}%` }" />
       </div>
       <div class="match-caption">
-        <span>{{ study.matched.size.toLocaleString('en-US') }} / {{ matchTotal.toLocaleString('en-US') }} matched</span>
+        <span>{{ study.matchedCount.toLocaleString('en-US') }} / {{ study.total.toLocaleString('en-US') }} matched</span>
         <b class="tabular-nums">{{ matchPercent.toFixed(1) }}%</b>
       </div>
 
@@ -326,7 +335,7 @@ function importWords(words: VocabularyWord[]) {
           <span class="glass-button vote-button dope-button"><GlassIcon name="dope" /></span>
           <span>DOPE</span>
         </button>
-        <button class="study-action action-rewind" type="button" :disabled="busy || !study.rewind" @click="rewind">
+        <button class="study-action action-rewind" type="button" :disabled="busy || !study.canRewind" @click="rewind">
           <span class="glass-button utility-button rewind-button"><GlassIcon name="rewind" /></span>
           <span>REWIND</span>
         </button>
