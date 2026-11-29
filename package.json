@@ -1,0 +1,28 @@
+{
+  "name": "tinduh",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^22.22.0 || >=24"
+  },
+  "scripts": {
+    "dev": "nuxt dev --host 127.0.0.1",
+    "prepare": "nuxt prepare",
+    "typecheck": "nuxt typecheck",
+    "test": "node --import tsx --test tests/*.test.ts",
+    "build": "nuxt build",
+    "preview": "nuxt preview"
+  },
+  "dependencies": {
+    "nuxt": "^4.5.2",
+    "vue": "^3.5.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.0",
+    "tailwindcss": "^4.1.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0",
+    "vue-tsc": "^3.0.0"
+  }
+}
