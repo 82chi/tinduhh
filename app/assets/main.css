@@ -140,10 +140,66 @@ button:active:not(:disabled) > .glass-button {
 }
 
 .prestige-stamps {
-  display: flex;
-  justify-content: space-between;
-  padding: 0 7px;
+  display: flow-root;
   margin-bottom: 17px;
+}
+
+.prestige-pager {
+  display: flex;
+  align-items: center;
+}
+
+.prestige-pager button {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 15px;
+  border-radius: 5px;
+}
+
+.prestige-pager button::after {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #b99eb5;
+  content: '';
+}
+
+.prestige-pager button[aria-current="page"]::after {
+  width: 13px;
+  border-radius: 4px;
+  background: #d74679;
+}
+
+.prestige-stamp-track {
+  display: flex;
+  margin-block: -6px;
+  padding-block: 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  scroll-snap-type: x mandatory;
+  touch-action: pan-x pinch-zoom;
+}
+
+.prestige-stamp-track::-webkit-scrollbar {
+  display: none;
+}
+
+.prestige-stamp-track:focus-visible {
+  outline: 2px solid #a73e67;
+  outline-offset: -2px;
+}
+
+.prestige-stamp-page {
+  display: flex;
+  flex: 0 0 100%;
+  justify-content: space-between;
+  min-width: 0;
+  padding: 0 7px;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
 }
 
 .prestige-stamp {

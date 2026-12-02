@@ -9,19 +9,11 @@ const leaving = shallowRef<{ word: VocabularyWord, page: CardPage, lastSeen: str
 const currentWord = computed(() => leaving.value?.word ?? word.value)
 const currentPage = computed(() => leaving.value?.page ?? study.value.page)
 const matchPercent = computed(() => study.value.percent)
-const stampSlots = computed(() => {
-  const first = Math.max(0, study.value.stamps.length - 4)
-  return Array.from({ length: 5 }, (_, offset) => {
-    const index = first + offset
-    return { number: index + 1, stamp: study.value.stamps[index] }
-  })
-})
 
 const timeFormat = new Intl.DateTimeFormat('en-GB', {
   hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
 })
 const dayFormat = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' })
-const stampFormat = new Intl.DateTimeFormat('en-US', { month: 'numeric', day: 'numeric' })
 const lastSeen = computed(() => study.value.previousSeenAt === null ? 'Never' : dayFormat.format(study.value.previousSeenAt))
 const clock = ref('--:--:--')
 const showImport = ref(false)
@@ -285,22 +277,7 @@ async function leaveSession() {
     </template>
 
     <section v-else aria-label="Study" @click="unlockAudio">
-      <div class="prestige-heading">
-        <strong>PRESTIGE {{ study.stamps.length }}</strong>
-        <span>ROUND {{ study.round }}</span>
-      </div>
-      <div class="prestige-stamps" aria-label="Prestige stamps">
-        <div
-          v-for="{ number, stamp } in stampSlots"
-          :key="number"
-          class="prestige-stamp"
-          :class="{ earned: stamp }"
-        >
-          <b>{{ number }}</b>
-          <time v-if="stamp" :datetime="new Date(stamp.completedAt).toISOString()">{{ stampFormat.format(stamp.completedAt) }}</time>
-          <span v-else aria-hidden="true">—</span>
-        </div>
-      </div>
+      <PrestigeStamps :stamps="study.stamps" :completed-count="study.stamps.length" :round="study.round" />
 
       <div
         class="match-track"

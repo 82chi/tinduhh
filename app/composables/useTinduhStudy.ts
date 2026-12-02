@@ -153,9 +153,11 @@ export function useTinduhStudy() {
   async function checkForChanges() {
     if (document.hidden || sessionStatus.value !== 'ready' || pulling || flushing) return
     if (pending.length) { await flush(); return }
+    const checkedRevision = revision
     try {
       const remote = await $fetch<{ revision: number }>('/api/study/revision', { timeout: 15_000, retry: 0 })
-      if (remote.revision !== revision && !pending.length && !flushing && !pulling) await refresh()
+      if (sessionStatus.value !== 'ready' || pending.length || flushing || pulling || revision !== checkedRevision) return
+      if (remote.revision !== checkedRevision) await refresh()
       else await prefetch()
     } catch (error) {
       if (statusOf(error) === 401) sessionStatus.value = 'signed-out'

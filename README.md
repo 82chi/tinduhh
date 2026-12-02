@@ -31,8 +31,9 @@ $tinduhPassword = Read-Host 'Tinduhのパスワード（16文字以上）' -AsSe
 
 - カードの左右をタップするか、上部のインジケーターを押して4ページを切り替えます。
 - 右スワイプはDope、左スワイプはNopeです。下のボタンでも判定できます。Rewindで直前の判定を取り消せます。
+- Prestige 1〜20のスタンプは、上部のスタンプ欄を横にスワイプして5個ずつ確認できます。初期表示は最新の達成に対応するページです。Prestige 21以降も周回と達成履歴の記録は続きます。
 - Page 1とPage 4の丸いスピーカーで手動再生できます。上部のスピーカーは自動再生の切替です。自動再生は最初の操作以降に有効になります。
-- MODEからJSONLの貼り付けとファイル選択ができます。Preview Importで追加、重複、エラーの件数を確認してから登録します。正式な `senses` 配列と、単一の意味をトップレベルに持つ従来形式の両方に対応します。フォームの「サンプル投入」で両形式を確認できます。
+- MODEからJSONLの貼り付けとファイル選択ができます。Preview Importで追加、重複、エラーの件数を確認してから登録します。正式な `senses` 配列と、単一の意味をトップレベルに持つ従来形式の両方に対応します。フォームの「サンプル入力」で両形式をプレビューできます。
 
 新規DBには語彙が入っていません。サインインし、MODEからファイルを選択または貼り付け、Preview Import → Add / Apply の順で登録します。音声設定、ページ、進捗、直前のRewindはNeonへ保存されます。接続障害時の学習操作は端末に保持されます。ファイル登録の結果が不明な場合は同じ内容を選択し、Preview Import → Retry Import を実行すると、同じリクエストIDで結果を照会・再送できます。
 
@@ -56,18 +57,30 @@ $tinduhPassword = Read-Host 'Tinduhのパスワード（16文字以上）' -AsSe
 
 行単位の機械可読な定義は [tinduh-vocabulary.schema.json](schemas/tinduh-vocabulary.schema.json)、入力例は [tinduh-vocabulary.sample.jsonl](examples/tinduh-vocabulary.sample.jsonl) にあります。ID、正規化単語、意味キーは各1,024 UTF-8バイトまでです。語彙数の上限はありません。インポートAPIは1リクエストの原文を24,000,000文字まで受け取り、DBへ200単語ずつ書き込みます。更新の途中で失敗した場合は登録全体をロールバックします。
 
+別チャットにはスキーマとサンプルを添付し、UTF-8のJSONLとして1行に1オブジェクトを出力するよう指定してください。投入前に、ファイルをローカルで行単位に検証できます。
+
+```sh
+npm run vocab:validate -- examples/tinduh-vocabulary.sample.jsonl
+npm run vocab:validate -- "path/to/your-vocabulary.jsonl"
+```
+
+ファイル検証ではJSON構文と正式スキーマを確認します。Preview Importでは、正規化した語のファイル内・DB内重複、既存IDや意味キーを使った更新可否も確認します。収録総数を照合するときは、対象ブランチのSQL Editorで投入前後に `SELECT count(*) FROM tinduh.words;` を実行し、差分が追加件数と一致することを確認してください。学習画面の分母は、達成済みPrestigeを表示中は当時の出題数を示します。
+
 ## Phase 3のデータとAPI
 
 - `words` は正規化見出しのUNIQUE制約を持ち、`word_senses` は `(word_id, sense_key)` を主キーにしています。`word_progress` と `prestige_stamps` は語彙本文と別のテーブルです。
 - `study_state` は学習チェックポイントとリビジョンを保存します。`request_receipts` は再送照合とチェックポイント以後の操作復元に使用します。登録と学習操作は同じ状態行をロックして整合性を保ちます。
 - `GET /api/study` はIDキューと学習状態を取得します。カード本文は `POST /api/cards` で通常32語分を先読みし、端末内で再利用します。`GET /api/study/revision` で別端末の保存を検知します。
 - `POST /api/study/commands` は判定、Rewind、次Prestige、ページ、音声設定を保存します。`POST /api/vocabulary/preview` と `POST /api/vocabulary/import` はDBに照らして検証・登録します。
+- 通常の判定ではコマンドを送り、保存リビジョンだけを受け取ります。学習状態全体は、初回表示・再読み込み・次のPrestige開始・語彙登録・他端末での変更や競合からの復帰時に取得します。前景では約15秒間隔でリビジョンを確認し、再接続時や画面に戻った際も変更を確認します。確認の開始時と応答時で端末のリビジョンが一致するときに、応答を全体同期の判定に使います。
 
 ## バックアップと復元
 
 1. 通常はTinduhのNeonコンソールで、変更前のブランチまたは保持期間内の復元点から検証用ブランチを作ります。まず検証用ブランチへ接続し、語彙数、スタンプ、学習画面と認証を確認します。
 2. 長期保存には直接接続用のPostgreSQLサービス `tinduh_backup` をローカルに設定し、`pg_dump --dbname=service=tinduh_backup --schema=tinduh --format=custom --file=tinduh.dump` を実行します。ダンプは機密扱いで保管します。
 3. 別の空の復元用DBを `tinduh_restore` サービスとして設定し、`pg_restore --dbname=service=tinduh_restore --exit-on-error --no-owner --no-acl tinduh.dump` を実行します。検証後に接続先を切り替えます。TinduhスキーマのダンプとNeon管理のAuthは別の復旧対象です。復元後にアプリを再起動してチェックポイントのキャッシュを更新します。
+
+切り替え前は、書き込みを止めて最後の復元点を記録します。復元先で `words`、`word_senses`、`word_progress`、`prestige_stamps`、`request_receipts` の件数と、`study_state` の `revision`・`checkpoint_revision` を照合し、サインインと学習再開を確認します。分岐元の接続設定は、切り替え後の検証が終わるまで安全に保管してください。
 
 ## 確認コマンド
 

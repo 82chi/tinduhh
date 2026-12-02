@@ -14,7 +14,8 @@
     "build": "nuxt build",
     "preview": "nuxt preview",
     "db:migrate": "node --env-file-if-exists=.env scripts/migrate.mjs",
-    "auth:enroll": "node --env-file-if-exists=.env scripts/enroll-owner.mjs"
+    "auth:enroll": "node --env-file-if-exists=.env scripts/enroll-owner.mjs",
+    "vocab:validate": "node scripts/validate-vocabulary.mjs"
   },
   "dependencies": {
     "nuxt": "^4.5.2",
@@ -25,6 +26,7 @@
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.0",
     "@types/pg": "^8.23.1",
+    "ajv": "^8.20.0",
     "tailwindcss": "^4.1.0",
     "tsx": "^4.20.0",
     "typescript": "^5.9.0",

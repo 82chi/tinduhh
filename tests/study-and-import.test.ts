@@ -118,6 +118,28 @@ test('keeps a completed Prestige frozen through import and places a new word in 
   assert.equal(study.currentId, sample.id)
 })
 
+test('retains all completion dates and starts new Prestiges beyond the displayed twenty stamps', () => {
+  const ids = [sample.id]
+  const firstCompletion = Date.UTC(2026, 0, 1)
+  const day = 24 * 60 * 60 * 1000
+  let study = new StudySession(ids, firstCompletion - 1)
+
+  for (let index = 0; index < 22; index++) {
+    const completion = firstCompletion + index * day
+    assert.equal(study.currentId, sample.id)
+    decide(study, 'dope', completion)
+    assert.equal(study.stamps.length, index + 1)
+    if (index === 19) study = StudySession.restore(JSON.parse(JSON.stringify(study.snapshot())))
+    assert.equal(study.startNextPrestige(ids, completion + 1), true)
+  }
+
+  assert.deepEqual(study.stamps, Array.from({ length: 22 }, (_, index) => ({
+    completedAt: firstCompletion + index * day,
+    wordCount: 1,
+  })))
+  assert.equal(study.currentId, sample.id)
+})
+
 test('preserves imported words when the completion decision is rewound', () => {
   const vocabulary = new MemoryVocabulary([sample])
   const study = new StudySession(vocabulary.ids(), 10)
