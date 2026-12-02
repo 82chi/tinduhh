@@ -15,6 +15,11 @@ export default defineNuxtConfig({
         { name: 'viewport', content: 'width=device-width, initial-scale=1, viewport-fit=cover' },
         { name: 'theme-color', content: '#fff9f9' },
       ],
+      link: [
+        { rel: 'manifest', href: '/manifest.webmanifest' },
+        { rel: 'icon', type: 'image/png', sizes: '192x192', href: '/icons/tinduh-192.png' },
+        { rel: 'apple-touch-icon', sizes: '180x180', href: '/icons/tinduh-180.png' },
+      ],
     },
   },
 })

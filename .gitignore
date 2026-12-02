@@ -1,5 +1,6 @@
 .nuxt/
 .output/
+/.vercel/
 .data/
 node_modules/
 coverage/
