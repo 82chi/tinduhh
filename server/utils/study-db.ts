@@ -19,6 +19,7 @@ const checkpointInterval = 32
 let checkpointCache: { revision: number, state: StudySnapshot | null } | undefined
 
 export const fingerprint = (input: string) => createHash('sha256').update(input).digest('hex')
+export const selectiveStudyEnabled = () => process.env.TINDUH_SELECTIVE_STUDY !== 'false'
 
 export async function lockStudy(sql: PoolClient, write: boolean): Promise<StateRow> {
   const result = await sql.query<StateRow>(
@@ -37,7 +38,15 @@ export async function loadStudy(sql: PoolClient, row: StateRow): Promise<StudySe
     )
     checkpointCache = { revision: row.checkpoint_revision, state: checkpoint.rows[0]?.checkpoint ?? null }
   }
-  const study = checkpointCache.state ? StudySession.restore(checkpointCache.state) : new StudySession([], Date.now())
+  let study: StudySession
+  try {
+    if (checkpointCache.state === null && row.checkpoint_revision !== 0) {
+      throw new Error('Written checkpoint is missing')
+    }
+    study = checkpointCache.state === null ? new StudySession([], Date.now()) : StudySession.restore(checkpointCache.state)
+  } catch {
+    throw createError({ statusCode: 503, statusMessage: 'Study checkpoint format is incompatible' })
+  }
   if (row.revision > row.checkpoint_revision) {
     const { rows } = await sql.query<{ command: StudyRequest }>(`
       SELECT command FROM tinduh.request_receipts
@@ -46,10 +55,12 @@ export async function loadStudy(sql: PoolClient, row: StateRow): Promise<StudySe
     if (rows.length !== row.revision - row.checkpoint_revision) {
       throw createError({ statusCode: 503, statusMessage: 'Study checkpoint is incomplete' })
     }
-    for (const { command } of rows) {
-      if (!applyStudyCommand(study, command)) {
-        throw createError({ statusCode: 503, statusMessage: 'Study checkpoint could not be restored' })
+    try {
+      for (const { command } of rows) {
+        if (!applyStudyCommand(study, command)) throw new Error('Saved command is incompatible')
       }
+    } catch {
+      throw createError({ statusCode: 503, statusMessage: 'Study checkpoint could not be restored' })
     }
   }
   return study
@@ -120,10 +131,21 @@ export async function recordStudyRequest(sql: PoolClient, request: StudyRequest)
   const current = study.currentId
   const stampCount = study.stamps.length
   const command = request.command
+  const rewindEncounter = command.type === 'rewind' ? study.rewindEncounterId : undefined
+  if (!selectiveStudyEnabled() && ((command.type === 'mode' && command.category !== null) ||
+    (command.type === 'vote' && study.category !== null))) {
+    throw createError({ statusCode: 409, statusMessage: 'Selective study is disabled' })
+  }
   const ids = command.type === 'start' ? await allVocabularyIds(sql) : undefined
-  if (!applyStudyCommand(study, request, ids)) throw createError({ statusCode: 409, statusMessage: 'Study card has changed' })
-  if (command.type === 'vote' || command.type === 'rewind' || command.type === 'start') {
-    await writeProgress(sql, study, [current, study.currentId])
+  let applied: boolean
+  try {
+    applied = applyStudyCommand(study, request, ids)
+  } catch {
+    throw createError({ statusCode: 503, statusMessage: 'Study format could not be upgraded' })
+  }
+  if (!applied) throw createError({ statusCode: 409, statusMessage: 'Study card has changed' })
+  if (command.type === 'vote' || command.type === 'rewind' || command.type === 'start' || command.type === 'mode') {
+    await writeProgress(sql, study, [current, study.currentId, rewindEncounter])
   }
   if (study.stamps.length < stampCount) {
     await sql.query('DELETE FROM tinduh.prestige_stamps WHERE prestige_number = $1', [stampCount])

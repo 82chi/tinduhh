@@ -1,99 +1,39 @@
 <script setup lang="ts">
-const props = defineProps<{
-  stamps: readonly { completedAt: number }[]
-  completedCount: number
-  round: number
-}>()
+const props = defineProps<{ stamps: readonly { completedAt: number }[] }>()
 
-const stampsPerPage = 5
-const pageCount = 4
-const pages = computed(() => Array.from({ length: pageCount }, (_, index) => {
-  const first = index * stampsPerPage + 1
-  return {
-    label: `Prestige ${first}–${first + stampsPerPage - 1}`,
-    slots: Array.from({ length: stampsPerPage }, (_, offset) => {
-      const number = first + offset
-      return { number, stamp: number <= props.completedCount ? props.stamps[number - 1] : undefined }
-    }),
-  }
-}))
+const stampCount = 10
+const slots = computed(() => Array.from({ length: stampCount }, (_, index) => ({
+  number: index + 1,
+  position: `${index / (stampCount - 1) * 100}%`,
+  stamp: props.stamps[index],
+})))
 const stampFormat = new Intl.DateTimeFormat('en-US', { month: 'numeric', day: 'numeric' })
-const latestPage = computed(() =>
-  Math.min(pageCount - 1, Math.floor(Math.max(0, props.completedCount - 1) / stampsPerPage)),
-)
-const page = ref(latestPage.value)
-const track = ref<HTMLElement | null>(null)
-let resize: ResizeObserver | undefined
-
-function showPage(index: number) {
-  page.value = Math.max(0, Math.min(pageCount - 1, index))
-  if (track.value) track.value.scrollLeft = page.value * track.value.clientWidth
-}
-
-function readPage() {
-  const element = track.value
-  if (element?.clientWidth) {
-    page.value = Math.max(0, Math.min(pageCount - 1, Math.round(element.scrollLeft / element.clientWidth)))
-  }
-}
-
-watch(latestPage, showPage, { flush: 'post' })
-onMounted(() => {
-  showPage(latestPage.value)
-  if (track.value) {
-    resize = new ResizeObserver(() => showPage(page.value))
-    resize.observe(track.value)
-  }
-})
-onUnmounted(() => resize?.disconnect())
+// Only draw between the circles so the links stay clear of translucent stamps.
+const links = Array.from({ length: stampCount - 1 }, (_, index) => {
+  const top = index % 2 === 0
+  return `M${index + 0.43},${top ? 0.43 : 0.57} L${index + 0.57},${top ? 0.57 : 0.43}`
+}).join(' ')
 </script>
 
 <template>
-  <div role="group" aria-label="Prestige stamps">
-    <div class="prestige-heading">
-      <strong>PRESTIGE {{ completedCount }}</strong>
-      <div class="prestige-pager" role="group" aria-label="Prestige stamp pages">
-        <button
-          v-for="(item, index) in pages"
-          :key="item.label"
-          type="button"
-          :aria-label="item.label"
-          :aria-current="page === index ? 'page' : undefined"
-          @click="showPage(index)"
-        />
-      </div>
-      <span>ROUND {{ round }}</span>
-    </div>
-    <div class="prestige-stamps">
-      <div
-        ref="track"
-        class="prestige-stamp-track"
-        tabindex="0"
-        aria-label="Swipe to browse Prestige stamps"
-        @scroll.passive="readPage"
-        @keydown.left.prevent="showPage(page - 1)"
-        @keydown.right.prevent="showPage(page + 1)"
+  <div class="prestige-stamps">
+    <ol class="prestige-path" aria-label="Prestige stamps 1 to 10" role="list">
+      <li
+        v-for="{ number, position, stamp } in slots"
+        :key="number"
+        class="prestige-stamp"
+        :class="{ earned: stamp }"
+        :style="{ '--stamp-position': position }"
       >
-        <div
-          v-for="(item, index) in pages"
-          :key="item.label"
-          class="prestige-stamp-page"
-          role="group"
-          :aria-label="item.label"
-          :aria-hidden="page !== index"
-        >
-          <div
-            v-for="{ number, stamp } in item.slots"
-            :key="number"
-            class="prestige-stamp"
-            :class="{ earned: stamp }"
-          >
-            <b>{{ number }}</b>
-            <time v-if="stamp" :datetime="new Date(stamp.completedAt).toISOString()">{{ stampFormat.format(stamp.completedAt) }}</time>
-            <span v-else aria-hidden="true">—</span>
-          </div>
-        </div>
-      </div>
-    </div>
+        <b>{{ number }}</b>
+        <time v-if="stamp" :datetime="new Date(stamp.completedAt).toISOString()">
+          {{ stampFormat.format(stamp.completedAt) }}
+        </time>
+        <span v-else aria-hidden="true">—</span>
+      </li>
+    </ol>
+    <svg class="prestige-links" viewBox="0 0 9 1" preserveAspectRatio="none" aria-hidden="true">
+      <path :d="links" vector-effect="non-scaling-stroke" />
+    </svg>
   </div>
 </template>

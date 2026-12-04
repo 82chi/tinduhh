@@ -1,22 +1,25 @@
-import type { CardPage, Decision, StudySession, StudySnapshot } from './study'
+import type { CardPage, Decision, StudyCategory, StudySession, StudySnapshot } from './study'
 
 export type StudyCommand =
-  | { type: 'vote', turn: number, decision: Decision }
+  | { type: 'vote', turn: number, decision: Decision, wordId?: string }
   | { type: 'rewind', turn: number }
   | { type: 'start', turn: number }
   | { type: 'page', turn: number, page: CardPage }
   | { type: 'audio', enabled: boolean }
+  | { type: 'mode', turn: number, category: StudyCategory | null }
 
 export interface StudyRequest {
   id: string
   revision: number
   at: number
   command: StudyCommand
+  version?: 2
 }
 
 export interface StudyBootstrap {
   revision: number
   audioEnabled: boolean
+  selectiveStudyEnabled?: boolean
   study: StudySnapshot
 }
 
@@ -46,10 +49,20 @@ export function requestRandom(id: string): () => number {
 
 export function applyStudyCommand(study: StudySession, request: StudyRequest, ids: readonly string[] = []): boolean {
   const command = request.command
+  if (request.version !== 2) {
+    if (study.version !== 1 || command.type === 'mode' || (command.type === 'vote' && command.wordId !== undefined)) return false
+  }
   if (command.type === 'audio') return true
   if (command.turn !== study.turn) return false
+  if (request.version === 2) {
+    if (command.type === 'vote' && (!command.wordId || command.wordId !== study.currentId)) return false
+    if (command.type === 'mode' && (study.completedWordCount !== null || command.category === study.category ||
+      (command.category !== null && study.counts[command.category] === 0))) return false
+    study.enableSelectiveState()
+  }
   switch (command.type) {
     case 'vote': return study.decide(command.turn, command.decision, request.at, requestRandom(request.id))
+    case 'mode': return study.select(command.category, request.at, requestRandom(request.id))
     case 'rewind': return study.rewind()
     case 'start': return study.startNextPrestige(ids, request.at, requestRandom(request.id))
     case 'page':

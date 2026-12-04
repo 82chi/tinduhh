@@ -1,5 +1,6 @@
-import { applyStudyCommand, CARD_WINDOW, type StudyAck, type StudyBootstrap, type StudyCommand, type StudyRequest } from '../utils/study-contract'
+import { applyStudyCommand, CARD_WINDOW, type StudyAck, type StudyCommand, type StudyRequest } from '../utils/study-contract'
 import { StudySession } from '../utils/study'
+import { fetchStudySync } from '../utils/study-sync-client'
 import type { VocabularyWord } from '../utils/vocabulary'
 
 const outboxPrefix = 'tinduh.study.outbox.v1.'
@@ -9,7 +10,10 @@ export function useTinduhStudy() {
   const study = shallowRef(new StudySession([], Date.now()))
   const cards = shallowRef(new Map<string, VocabularyWord>())
   const audioEnabled = ref(true)
+  const selectiveStudyEnabled = ref(true)
   const sessionStatus = ref<'loading' | 'signed-out' | 'ready' | 'unavailable'>('loading')
+  const startupStage = ref<'authentication' | 'study' | 'card'>('authentication')
+  const cardStatus = ref<'loading' | 'unavailable' | 'idle'>('idle')
   const notice = ref('')
   const starting = ref(false)
   const word = computed(() => cards.value.get(study.value.currentId ?? ''))
@@ -37,11 +41,12 @@ export function useTinduhStudy() {
     starting.value = pending.some(item => item.command.type === 'start')
   }
 
-  async function prefetch(force = false) {
-    if (cardLoad) return cardLoad
+  async function prefetch(force = false): Promise<void> {
+    if (cardLoad) return word.value ? cardLoad : cardLoad.then(() => prefetch(true))
     const missing = study.value.nextCardIds(CARD_WINDOW).filter(id => !cards.value.has(id))
     if (!missing.length || (!force && word.value && missing.length < 12)) return
     const epoch = cacheEpoch
+    cardStatus.value = 'loading'
     cardLoad = $fetch<VocabularyWord[]>('/api/cards', { method: 'POST', body: { ids: missing }, timeout: 15_000, retry: 0 })
       .then((rows) => {
         if (epoch !== cacheEpoch) return
@@ -55,9 +60,11 @@ export function useTinduhStudy() {
           if (!keep.has(id)) cards.value.delete(id)
         }
         triggerRef(cards)
+        cardStatus.value = study.value.currentId && !word.value ? 'unavailable' : 'idle'
       }).catch((error: unknown) => {
+        if (epoch !== cacheEpoch) return
         if (statusOf(error) === 401) sessionStatus.value = 'signed-out'
-        else if (!word.value) notice.value = 'カードを取得できません。接続を確認して再試行してください。'
+        cardStatus.value = word.value ? 'idle' : 'unavailable'
       }).finally(() => { cardLoad = undefined })
     return cardLoad
   }
@@ -65,16 +72,27 @@ export function useTinduhStudy() {
   async function refresh() {
     if (pulling) return
     pulling = true
+    const opening = sessionStatus.value === 'loading'
     try {
-      const data = await $fetch<StudyBootstrap>('/api/study', { timeout: 15_000, retry: 0 })
-      revision = data.revision
-      study.value = StudySession.restore(data.study)
-      audioEnabled.value = data.audioEnabled
+      const data = await fetchStudySync()
+      const restored = StudySession.restore(data.study)
+      if ((data.currentId !== undefined && data.currentId !== (restored.currentId ?? null)) ||
+        (data.firstCard && data.firstCard.id !== restored.currentId)) {
+        throw new Error('Study sync card did not match')
+      }
       cacheEpoch++
       if (cardLoad) await cardLoad
-      cards.value = new Map()
-      sessionStatus.value = 'ready'
-      await prefetch(true)
+      cards.value = new Map(data.firstCard ? [[data.firstCard.id, data.firstCard]] : [])
+      revision = data.revision
+      study.value = restored
+      audioEnabled.value = data.audioEnabled
+      selectiveStudyEnabled.value = data.selectiveStudyEnabled !== false
+      if (!data.firstCard && restored.currentId) {
+        if (opening) startupStage.value = 'card'
+        await prefetch(true)
+      }
+      if (sessionStatus.value !== 'signed-out') sessionStatus.value = 'ready'
+      if (data.firstCard || !restored.currentId) void prefetch()
     } catch (error) {
       if (statusOf(error) === 401) sessionStatus.value = 'signed-out'
       else if (sessionStatus.value !== 'ready') sessionStatus.value = 'unavailable'
@@ -82,6 +100,7 @@ export function useTinduhStudy() {
     } finally {
       pulling = false
     }
+    if (!flushing && !pending.length) leaveDisabledCategory()
   }
 
   function scheduleRetry() {
@@ -129,11 +148,14 @@ export function useTinduhStudy() {
     } finally {
       flushing = false
     }
+    if (!pending.length) leaveDisabledCategory()
   }
 
   function submit(command: StudyCommand): boolean {
     if (pulling || starting.value || restoreAfterFlush || sessionStatus.value !== 'ready') return false
-    const item: StudyRequest = { id: crypto.randomUUID(), revision: revision + pending.length, at: Date.now(), command }
+    if (!selectiveStudyEnabled.value && ((command.type === 'mode' && command.category !== null) ||
+      (command.type === 'vote' && study.value.category !== null))) return false
+    const item: StudyRequest = { id: crypto.randomUUID(), revision: revision + pending.length, at: Date.now(), command, version: 2 }
     try {
       storePending([...pending, item])
     } catch {
@@ -142,7 +164,16 @@ export function useTinduhStudy() {
     }
     if (command.type === 'audio') audioEnabled.value = command.enabled
     else if (command.type !== 'start') {
-      applyStudyCommand(study.value, item)
+      try {
+        if (!applyStudyCommand(study.value, item)) {
+          storePending(pending.slice(0, -1))
+          return false
+        }
+      } catch {
+        storePending(pending.slice(0, -1))
+        notice.value = '学習状態を復元できません。再読み込みしてください。'
+        return false
+      }
       triggerRef(study)
     }
     void prefetch()
@@ -150,32 +181,45 @@ export function useTinduhStudy() {
     return true
   }
 
+  function leaveDisabledCategory() {
+    if (!selectiveStudyEnabled.value && study.value.category !== null) {
+      submit({ type: 'mode', turn: study.value.turn, category: null })
+    }
+  }
+
   async function checkForChanges() {
     if (document.hidden || sessionStatus.value !== 'ready' || pulling || flushing) return
     if (pending.length) { await flush(); return }
     const checkedRevision = revision
     try {
-      const remote = await $fetch<{ revision: number }>('/api/study/revision', { timeout: 15_000, retry: 0 })
+      const remote = await $fetch<{ revision: number, selectiveStudyEnabled?: boolean }>('/api/study/revision', { timeout: 15_000, retry: 0 })
       if (sessionStatus.value !== 'ready' || pending.length || flushing || pulling || revision !== checkedRevision) return
       if (remote.revision !== checkedRevision) await refresh()
-      else await prefetch()
+      else {
+        if (remote.selectiveStudyEnabled !== undefined) selectiveStudyEnabled.value = remote.selectiveStudyEnabled
+        leaveDisabledCategory()
+        await prefetch()
+      }
     } catch (error) {
       if (statusOf(error) === 401) sessionStatus.value = 'signed-out'
     }
   }
 
-  async function openSession() {
+  async function openSession(authenticated = false) {
     sessionStatus.value = 'loading'
+    startupStage.value = authenticated ? 'study' : 'authentication'
+    cardStatus.value = 'idle'
     await refresh()
     if (pending.length) {
       restoreAfterFlush = true
       await flush()
     } else restoreAfterFlush = false
+    if (!pending.length) leaveDisabledCategory()
   }
 
   async function signIn(email: string, password: string) {
     await $fetch('/api/auth/login', { method: 'POST', body: { email, password }, timeout: 20_000, retry: 0 })
-    await openSession()
+    await openSession(true)
   }
 
   async function signOut() {
@@ -214,5 +258,6 @@ export function useTinduhStudy() {
     document.removeEventListener('visibilitychange', checkForChanges)
   })
 
-  return { study, word, audioEnabled, sessionStatus, notice, starting, submit, refresh, openSession, signIn, signOut, beforeImport, prefetch }
+  return { study, word, audioEnabled, selectiveStudyEnabled, sessionStatus, startupStage, cardStatus, notice, starting, submit, refresh,
+    openSession, signIn, signOut, beforeImport, prefetch }
 }

@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import type { CSSProperties } from 'vue'
-import type { CardPage, Decision } from './utils/study'
+import type { CardPage, Decision, StudyCategory } from './utils/study'
 import type { VocabularyWord } from './utils/vocabulary'
 
-const { study, word, audioEnabled, sessionStatus, notice, starting, submit,
+const { study, word, audioEnabled, selectiveStudyEnabled, sessionStatus, startupStage, cardStatus, notice, starting, submit,
   refresh, openSession, signIn, signOut, beforeImport, prefetch } = useTinduhStudy()
 const leaving = shallowRef<{ word: VocabularyWord, page: CardPage, lastSeen: string } | null>(null)
 const currentWord = computed(() => leaving.value?.word ?? word.value)
 const currentPage = computed(() => leaving.value?.page ?? study.value.page)
-const matchPercent = computed(() => study.value.percent)
+const shownStamps = computed(() => study.value.stamps.slice())
+const progressCounts = computed(() => study.value.counts)
+const studyReady = computed(() => sessionStatus.value === 'ready')
 
 const timeFormat = new Intl.DateTimeFormat('en-GB', {
   hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
@@ -152,7 +154,7 @@ function vote(decision: Decision) {
   dragging.value = false
   leaving.value = { word: current, page: study.value.page, lastSeen: lastSeen.value }
   exit.value = decision
-  if (!submit({ type: 'vote', turn, decision })) {
+  if (!submit({ type: 'vote', turn, decision, wordId: current.id })) {
     exit.value = null
     leaving.value = null
     offset.value = 0
@@ -171,6 +173,18 @@ function vote(decision: Decision) {
     })
     speakAutomatically()
   }, duration)
+}
+
+function chooseCategory(category: StudyCategory) {
+  if (busy.value) return
+  const next = study.value.category === category ? null : category
+  if (submit({ type: 'mode', turn: study.value.turn, category: next })) {
+    if (pointer !== null) {
+      pointer = null
+      dragging.value = false
+      offset.value = 0
+    }
+  }
 }
 
 function rewind() {
@@ -249,7 +263,7 @@ async function leaveSession() {
 <template>
   <main class="tinduh-shell mx-auto" :class="{ 'import-mode': showImport }">
     <header class="tinduh-header">
-      <div class="tinduh-logo" aria-label="Tinduh">tinduh.</div>
+      <div class="tinduh-logo" aria-label="Tinduh">Tinduh.</div>
       <time class="tinduh-clock tabular-nums" :datetime="clock === '--:--:--' ? undefined : clock" aria-label="Current time">{{ clock }}</time>
       <button
         class="glass-button sound-button justify-self-end"
@@ -264,45 +278,33 @@ async function leaveSession() {
     </header>
 
     <OwnerSignIn v-if="sessionStatus === 'signed-out'" :login="signIn" />
-    <section v-else-if="sessionStatus !== 'ready'" class="import-panel" aria-live="polite">
-      <p v-if="sessionStatus === 'loading'" lang="ja">学習状態を取得しています…</p>
-      <template v-else>
-        <p lang="ja">接続またはサーバーの設定を確認してください。</p>
-        <button class="primary-button" type="button" @click="openSession">Retry</button>
-      </template>
-    </section>
-    <template v-else-if="showImport">
+    <template v-else-if="studyReady && showImport">
       <ImportPanel :before-import="beforeImport" :refresh-study="refresh" @back="returnToStudy" />
       <button class="owner-signout" type="button" @click="leaveSession">Sign out</button>
     </template>
 
-    <section v-else aria-label="Study" @click="unlockAudio">
-      <PrestigeStamps :stamps="study.stamps" :completed-count="study.stamps.length" :round="study.round" />
-
-      <div
-        class="match-track"
-        role="progressbar"
-        aria-label="Word match progress"
-        :aria-valuenow="Number(matchPercent.toFixed(1))"
-      >
-        <div class="match-fill" :style="{ width: `${matchPercent}%` }" />
-      </div>
-      <div class="match-caption">
-        <span>{{ study.matchedCount.toLocaleString('en-US') }} / {{ study.total.toLocaleString('en-US') }} matched</span>
-        <b class="tabular-nums">{{ matchPercent.toFixed(1) }}%</b>
-      </div>
+    <section v-else aria-label="Study" @click="studyReady && unlockAudio()">
+      <PrestigeStamps :stamps="shownStamps" />
+      <StudyProgress
+        :counts="progressCounts"
+        :selected="selectiveStudyEnabled ? study.category : null"
+        :disabled="!studyReady || !selectiveStudyEnabled || busy || study.completedWordCount !== null"
+        @select="chooseCategory"
+      />
 
       <div class="card-deck">
         <div class="card-behind behind-second" aria-hidden="true" />
         <div class="card-behind" aria-hidden="true" />
         <StudyCard
+          v-if="studyReady"
           :word="currentWord"
           :page="currentPage"
           :last-seen="leaving?.lastSeen ?? lastSeen"
           :busy="busy"
           :prestige="study.stamps.length"
           :completed-word-count="study.completedWordCount"
-          :loading-word="Boolean(study.currentId)"
+          :waiting-for-word="Boolean(study.currentId)"
+          :card-unavailable="cardStatus === 'unavailable'"
           :swipe="swipe"
           :class="{ 'instant-motion': dragging || resetMotion, 'leaving-card': busy }"
           :style="motion"
@@ -316,22 +318,32 @@ async function leaveSession() {
           @pointercancel="finishPointer"
           @lostpointercapture="finishPointer"
         />
+        <article v-else class="word-card study-status-card" aria-label="Study connection">
+          <div v-if="sessionStatus === 'loading'" class="study-status" role="status" :data-sync-stage="startupStage">
+            <span class="study-spinner" aria-hidden="true" />
+            <p>Synchronizing…</p>
+          </div>
+          <div v-else class="study-status">
+            <p role="alert">Unable to synchronize.</p>
+            <button class="primary-button" type="button" @click="openSession()">Retry</button>
+          </div>
+        </article>
       </div>
 
       <div class="study-actions">
-        <button class="study-action action-mode" type="button" :disabled="busy" @click="openImport">
+        <button class="study-action action-mode" type="button" :disabled="!studyReady || busy" @click="openImport">
           <span class="glass-button utility-button mode-button"><GlassIcon name="mode" /></span>
           <span>MODE</span>
         </button>
-        <button class="study-action action-nope" type="button" :disabled="busy || !currentWord" @click="vote('nope')">
+        <button class="study-action action-nope" type="button" :disabled="!studyReady || busy || !currentWord" @click="vote('nope')">
           <span class="glass-button vote-button nope-button"><GlassIcon name="nope" /></span>
           <span>NOPE</span>
         </button>
-        <button class="study-action action-dope" type="button" :disabled="busy || !currentWord" @click="vote('dope')">
+        <button class="study-action action-dope" type="button" :disabled="!studyReady || busy || !currentWord" @click="vote('dope')">
           <span class="glass-button vote-button dope-button"><GlassIcon name="dope" /></span>
           <span>DOPE</span>
         </button>
-        <button class="study-action action-rewind" type="button" :disabled="busy || !study.canRewind" @click="rewind">
+        <button class="study-action action-rewind" type="button" :disabled="!studyReady || busy || !study.canRewind" @click="rewind">
           <span class="glass-button utility-button rewind-button"><GlassIcon name="rewind" /></span>
           <span>REWIND</span>
         </button>

@@ -9,7 +9,8 @@ const props = defineProps<{
   busy: boolean
   prestige: number
   completedWordCount: number | null
-  loadingWord: boolean
+  waitingForWord: boolean
+  cardUnavailable: boolean
   swipe: number
 }>()
 
@@ -103,10 +104,14 @@ const sources = computed(() => props.word?.sources.join(' · '))
     </template>
     <div v-else class="card-scroll completion-scroll">
       <div class="card-content">
-        <template v-if="loadingWord">
-          <p class="word-secondary" lang="ja">カードを取得しています。</p>
+        <template v-if="waitingForWord && cardUnavailable">
+          <p class="word-secondary" role="alert">Reconnect to load this card.</p>
           <button class="primary-button start-button" type="button" @click="$emit('retry')">Retry</button>
         </template>
+        <div v-else-if="waitingForWord" class="study-status" role="status">
+          <span class="study-spinner" aria-hidden="true" />
+          <p>Synchronizing…</p>
+        </div>
         <p v-else class="word-secondary" lang="ja">MODEからJSONLファイルまたはテキストを登録してください。</p>
       </div>
     </div>
