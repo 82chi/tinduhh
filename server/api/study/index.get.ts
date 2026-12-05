@@ -1,10 +1,10 @@
 import { LEGACY_SYNC_BYTES } from '../../../app/utils/study-sync'
 
 export default defineEventHandler(async (event) => {
-  await requireOwner(event)
-  const snapshot = await transact(async (sql) => {
-    const row = await lockStudy(sql, false)
-    const study = await loadStudy(sql, row)
+  const snapshot = await withStudyAccount(event, async (sql, account) => {
+    const row = await lockStudy(sql, Boolean(account), account)
+    const study = await loadStudy(sql, row, account)
+    await applyCatalog(sql, row, study, account)
     return { revision: row.revision, audioEnabled: row.audio_enabled, selectiveStudyEnabled: selectiveStudyEnabled(), study: study.snapshot() }
   })
   const body = JSON.stringify(snapshot)

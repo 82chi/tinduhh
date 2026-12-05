@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { sampleWords } from '../app/data/sample'
 import { StudySession } from '../app/utils/study'
 import { decodeSnapshot, encodeSnapshot, SYNC_CHUNK_BYTES, type StudySyncStart } from '../app/utils/study-sync'
-import { receiveStudySync, type StudySyncTransport } from '../app/utils/study-sync-client'
+import { fetchStudySync, receiveStudySync, type StudySyncTransport } from '../app/utils/study-sync-client'
 import { packStudySnapshot, serializeStudyStart } from '../server/utils/study-sync'
 
 const header = { revision: 12, audioEnabled: false, total: 4, counts: { dope: 0, nope: 0, unseen: 4 },
@@ -55,6 +55,33 @@ async function fixture() {
   }
   return { adapter, start, study, wire }
 }
+
+test('a bootstrap pins chunks and retries to the server-authenticated account', async () => {
+  const { start } = await fixture()
+  const account = { userId: 'first-account', email: 'first@example.invalid', role: 'member', legacyOwner: false }
+  const original = Object.getOwnPropertyDescriptor(globalThis, '$fetch')
+  const seen: (string | undefined)[] = []
+  const forbidden = { statusCode: 403 }
+  const get = Object.assign(async (path: string, request: { query: { bootstrap?: string }, headers?: Record<string, string> }) => {
+    assert.equal(path, '/api/study/sync')
+    assert.equal(request.query.bootstrap, '1')
+    seen.push(request.headers?.['X-Tinduh-Account'])
+    if (seen.length > 1) throw forbidden
+    return { ...start, account }
+  }, { async raw(path: string, request: { headers?: Record<string, string> }) {
+    assert.equal(path, '/api/study/sync/chunk')
+    assert.equal(request.headers?.['X-Tinduh-Account'], account.userId)
+    throw { statusCode: 409 }
+  } })
+  Object.defineProperty(globalThis, '$fetch', { value: get, configurable: true })
+  try {
+    await assert.rejects(fetchStudySync(undefined, undefined, true), error => error === forbidden)
+    assert.deepEqual(seen, [undefined, account.userId])
+  } finally {
+    if (original) Object.defineProperty(globalThis, '$fetch', original)
+    else Reflect.deleteProperty(globalThis, '$fetch')
+  }
+})
 
 test('a large UTF-8 snapshot is ordered by chunk index even when requests finish in reverse order', async () => {
   const { adapter, study, start } = await fixture()
@@ -143,6 +170,18 @@ test('persistent revisions stop retrying and interruption cancels other chunks f
   } }, 'identity'), /Disconnected/)
   assert.ok(signals.length > 1 && signals.every(signal => signal.aborted))
   assert.deepEqual((await receiveStudySync(adapter, 'identity')).study, study)
+})
+
+test('a changed catalog restarts split sync even when the study revision stayed the same', async () => {
+  const { adapter, start, study } = await fixture()
+  let begins = 0
+  const result = await receiveStudySync({
+    ...adapter,
+    start: async () => ({ ...start, catalogRevision: ++begins === 1 ? 4 : 5 }),
+    revision: async () => ({ revision: start.revision, catalogRevision: 5 }),
+  }, 'identity')
+  assert.equal(begins, 2)
+  assert.deepEqual(result.study, study)
 })
 
 test('a legacy backend or disabled split flag falls back; a failed partial fetch never does', async () => {

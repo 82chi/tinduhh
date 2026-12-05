@@ -2,7 +2,9 @@
 import { importSample } from '../data/sample'
 import type { ImportCounts } from '../utils/study-contract'
 
-const props = defineProps<{ beforeImport: () => Promise<void>, refreshStudy: () => Promise<void> }>()
+const props = defineProps<{ beforeImport: () => Promise<void>, refreshStudy: () => Promise<void>, headers?: Record<string, string>, backToMode: boolean }>()
+const requests = new AbortController()
+onBeforeUnmount(() => requests.abort())
 const emit = defineEmits<{ back: [] }>()
 
 const raw = ref('')
@@ -66,7 +68,7 @@ async function review() {
   try {
     retrying.value = Boolean(localStorage.getItem(await keyFor(source)))
     preview.value = await $fetch<ImportCounts>('/api/vocabulary/preview', {
-      method: 'POST', body: { raw: source }, retry: 0, timeout: 45_000,
+      method: 'POST', body: { raw: source }, retry: 0, timeout: 45_000, headers: props.headers, signal: requests.signal,
     })
   } catch {
     fileError.value = 'プレビューを取得できません。接続と入力サイズを確認してください。'
@@ -83,12 +85,13 @@ async function apply() {
   fileError.value = ''
   try {
     await props.beforeImport()
+    if (requests.signal.aborted) return
     const storageKey = await keyFor(source)
     const id = localStorage.getItem(storageKey) ?? crypto.randomUUID()
     localStorage.setItem(storageKey, id)
     retrying.value = true
     const result = await $fetch<ImportCounts>('/api/vocabulary/import', {
-      method: 'POST', body: { id, raw: source }, retry: 0, timeout: 90_000,
+      method: 'POST', body: { id, raw: source }, retry: 0, timeout: 90_000, headers: props.headers, signal: requests.signal,
     })
     localStorage.removeItem(storageKey)
     retrying.value = false
@@ -114,7 +117,13 @@ async function apply() {
 <template>
   <section aria-labelledby="import-heading" class="import-view">
     <div class="import-panel">
-      <div class="import-eyebrow">BULK IMPORT</div>
+      <div class="import-panel-heading">
+        <div class="import-eyebrow">BULK IMPORT</div>
+        <button class="panel-back" type="button" :disabled="working" @click="emit('back')">
+          <GlassIcon name="arrow-left" />
+          <span>{{ backToMode ? 'Back to MODE' : 'Back to Swipe' }}</span>
+        </button>
+      </div>
       <h1 id="import-heading">New encounters.</h1>
       <p lang="ja">JSONLをまとめて追加。重複する単語は自動的にスキップします。</p>
 
@@ -171,9 +180,5 @@ async function apply() {
       </div>
       <p v-if="message" class="import-success" role="status" lang="ja">{{ message }}</p>
     </div>
-    <button class="back-to-study" type="button" :disabled="working" @click="emit('back')">
-      <span class="glass-button utility-button mode-button"><GlassIcon name="mode" /></span>
-      <span>Back to Swipe</span>
-    </button>
   </section>
 </template>

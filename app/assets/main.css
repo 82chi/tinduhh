@@ -271,6 +271,11 @@ button:active:not(:disabled) > .glass-button {
   font-size: 13px;
 }
 
+.study-status-detail {
+  margin-top: -7px;
+  font-size: 12px;
+}
+
 .study-spinner {
   width: 26px;
   height: 26px;
@@ -556,7 +561,6 @@ button:active:not(:disabled) > .glass-button {
 }
 
 .action-mode,
-.back-to-study { color: #77578b; }
 .action-rewind { color: #97651f; }
 .action-nope { color: #c63d68; }
 .action-dope { color: #147660; }
@@ -750,13 +754,32 @@ button:active:not(:disabled) > .glass-button {
   color: #a02d52;
 }
 
-.back-to-study {
+.import-panel-heading {
   display: flex;
   align-items: center;
-  gap: 11px;
-  margin-top: 16px;
-  border-radius: 12px;
+  justify-content: space-between;
+  gap: 9px;
+}
+
+.panel-back {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 11px;
+  border: 1px solid rgb(255 255 255 / .8);
+  border-radius: 999px;
+  background: rgb(255 255 255 / .55);
+  color: #a94269;
   font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.panel-back .glass-icon {
+  width: 17px;
+  height: 17px;
 }
 
 .owner-form {

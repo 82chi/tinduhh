@@ -1,5 +1,6 @@
 export default defineEventHandler(async (event) => {
   sameOrigin(event)
-  await logoutOwner(event)
+  if (multiUserEnabled()) await logoutAccount(event)
+  else await logoutOwner(event)
   return { signedIn: false }
 })

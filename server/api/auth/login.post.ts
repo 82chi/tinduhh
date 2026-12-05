@@ -5,6 +5,7 @@ const credentials = z.object({ email: z.string().email().max(254), password: z.s
 export default defineEventHandler(async (event) => {
   sameOrigin(event)
   const { email, password } = await readValidatedBody(event, credentials.parse)
-  await loginOwner(event, email, password)
+  if (multiUserEnabled()) await loginAccount(event, email, password)
+  else await loginOwner(event, email, password)
   return { signedIn: true }
 })

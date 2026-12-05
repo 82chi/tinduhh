@@ -11,6 +11,14 @@ export interface SyncPlan {
   bytes: number
   chunks: number
   digest: string
+  scopeKey?: string
+}
+
+export interface StudySyncAccount {
+  userId: string
+  email: string
+  role: 'owner' | 'member'
+  legacyOwner: boolean
 }
 
 interface SyncHeader extends Omit<StudyBootstrap, 'study'> {
@@ -19,7 +27,9 @@ interface SyncHeader extends Omit<StudyBootstrap, 'study'> {
   category: StudyCategory | null
   currentId: string | null
   stampCount: number
+  catalogRevision?: number
   firstCard?: VocabularyWord
+  account?: StudySyncAccount | null
 }
 
 export type StudySyncStart = SyncHeader & (

@@ -4,6 +4,7 @@ export default defineNuxtConfig({
   compatibilityDate: '2026-11-29',
   devtools: { enabled: false },
   css: ['~/assets/main.css'],
+  routeRules: { '/': { prerender: true } },
   vite: {
     plugins: [tailwindcss()],
   },

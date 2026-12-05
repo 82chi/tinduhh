@@ -18,9 +18,11 @@ const input = z.object({ id: z.string().uuid(), revision: turn, at: z.number().i
   (command.type !== 'vote' || (version === 2 ? command.wordId !== undefined : command.wordId === undefined)))
 
 export default defineEventHandler(async (event) => {
-  await requireOwner(event)
   sameOrigin(event)
-  const request: StudyRequest = await readValidatedBody(event, input.parse)
-  if (request.at > Date.now() + 600_000) throw createError({ statusCode: 422, statusMessage: 'Check the device clock' })
-  return transact(sql => recordStudyRequest(sql, request))
+  return withStudyAccount(event, async (sql, account) => {
+    const request: StudyRequest = await readValidatedBody(event, input.parse)
+    if (account?.role === 'member' && request.version !== 2) throw createError({ statusCode: 403, statusMessage: 'Account-scoped commands are required' })
+    if (request.at > Date.now() + 600_000) throw createError({ statusCode: 422, statusMessage: 'Check the device clock' })
+    return recordStudyRequest(sql, request, account)
+  }, 'command')
 })

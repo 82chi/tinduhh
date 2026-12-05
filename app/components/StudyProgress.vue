@@ -2,7 +2,7 @@
 import type { StudyCategory } from '../utils/study'
 
 const props = defineProps<{
-  counts: Readonly<Record<StudyCategory, number>>
+  counts: Readonly<Record<StudyCategory, number>> | null
   selected: StudyCategory | null
   disabled?: boolean
 }>()
@@ -13,8 +13,11 @@ const categories = [
   { key: 'nope', label: 'Nope' },
   { key: 'unseen', label: 'Unseen' },
 ] as const
-const total = computed(() => props.counts.dope + props.counts.nope + props.counts.unseen)
-const summary = computed(() => categories.map(({ key, label }) => `${label} ${props.counts[key].toLocaleString('en-US')}`).join(', '))
+const total = computed(() => props.counts ? props.counts.dope + props.counts.nope + props.counts.unseen : 0)
+const summary = computed(() => {
+  const counts = props.counts
+  return counts ? categories.map(({ key, label }) => `${label} ${counts[key].toLocaleString('en-US')}`).join(', ') : 'Study totals pending'
+})
 
 </script>
 
@@ -28,15 +31,15 @@ const summary = computed(() => categories.map(({ key, label }) => `${label} ${pr
         :class="`progress-${key}`"
         type="button"
         :aria-pressed="selected === key"
-        :disabled="disabled || counts[key] === 0"
+        :disabled="disabled || !counts || counts[key] === 0"
         @click="$emit('select', key)"
       >
         <span>{{ label }}</span>
-        <b>{{ counts[key].toLocaleString('en-US') }}</b>
+        <b>{{ counts ? counts[key].toLocaleString('en-US') : '—' }}</b>
       </button>
     </div>
     <div class="progress-track" role="img" :aria-label="summary">
-      <template v-if="total > 0">
+      <template v-if="counts && total > 0">
         <span
           v-for="{ key } in categories"
           :key="key"

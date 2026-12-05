@@ -1,16 +1,18 @@
 <script setup lang="ts">
 import type { CSSProperties } from 'vue'
+import ModePanel from './components/ModePanel.vue'
 import type { CardPage, Decision, StudyCategory } from './utils/study'
 import type { VocabularyWord } from './utils/vocabulary'
 
-const { study, word, audioEnabled, selectiveStudyEnabled, sessionStatus, startupStage, cardStatus, notice, starting, submit,
+const { account, accountHeaders, heldCount, study, word, audioEnabled, selectiveStudyEnabled, sessionStatus, startupStage, cardStatus, notice, starting, submit,
   refresh, openSession, signIn, signOut, beforeImport, prefetch } = useTinduhStudy()
+const ImportPanel = defineAsyncComponent(() => import('./components/ImportPanel.vue'))
 const leaving = shallowRef<{ word: VocabularyWord, page: CardPage, lastSeen: string } | null>(null)
 const currentWord = computed(() => leaving.value?.word ?? word.value)
 const currentPage = computed(() => leaving.value?.page ?? study.value.page)
 const shownStamps = computed(() => study.value.stamps.slice())
-const progressCounts = computed(() => study.value.counts)
 const studyReady = computed(() => sessionStatus.value === 'ready')
+const progressCounts = computed(() => studyReady.value ? study.value.counts : null)
 
 const timeFormat = new Intl.DateTimeFormat('en-GB', {
   hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
@@ -18,7 +20,8 @@ const timeFormat = new Intl.DateTimeFormat('en-GB', {
 const dayFormat = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' })
 const lastSeen = computed(() => study.value.previousSeenAt === null ? 'Never' : dayFormat.format(study.value.previousSeenAt))
 const clock = ref('--:--:--')
-const showImport = ref(false)
+const panel = ref<'study' | 'mode' | 'import'>('study')
+const showImport = computed(() => panel.value !== 'study')
 const audioSupported = ref(true)
 let audioUnlocked = false
 let utterance: SpeechSynthesisUtterance | null = null
@@ -31,6 +34,7 @@ const resetMotion = ref(false)
 const dragging = ref(false)
 const offset = ref(0)
 const busy = computed(() => exit.value !== null || starting.value)
+const swipeDuration = 170
 let pointer: { id: number, x: number, y: number } | null = null
 
 const swipe = computed(() => exit.value
@@ -40,7 +44,7 @@ const swipe = computed(() => exit.value
 const motion = computed<CSSProperties>(() => {
   if (exit.value) {
     const direction = exit.value === 'dope' ? 1 : -1
-    return { transform: `translateX(${direction * 430}px) rotate(${direction * 24}deg)`, opacity: 0 }
+    return { transform: `translateX(${direction * 430}px) rotate(${direction * 24}deg)`, opacity: 0, transitionDuration: `${swipeDuration}ms` }
   }
   if (offset.value) {
     return { transform: `translateX(${offset.value}px) rotate(${offset.value * 0.065}deg)` }
@@ -53,6 +57,7 @@ function tick() {
 }
 
 onMounted(() => {
+  performance.mark('tinduh-mounted')
   audioSupported.value = 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window
   tick()
   clockTimer = setInterval(tick, 1000)
@@ -101,6 +106,7 @@ function speak(text: string) {
 }
 
 function speakAutomatically() {
+  if (!studyReady.value) return
   const text = speechText()
   if (audioEnabled.value && audioUnlocked && text) speak(text)
   else stopSpeech()
@@ -111,12 +117,13 @@ watch(word, (next, previous) => {
 })
 
 function unlockAudio() {
-  if (audioUnlocked || showImport.value || busy.value) return
+  if (!studyReady.value || audioUnlocked || showImport.value || busy.value) return
   audioUnlocked = true
   speakAutomatically()
 }
 
 function toggleAudio() {
+  if (!studyReady.value) return
   audioUnlocked = true
   if (!submit({ type: 'audio', enabled: !audioEnabled.value })) return
   if (busy.value) stopSpeech()
@@ -124,7 +131,7 @@ function toggleAudio() {
 }
 
 function replay() {
-  if (busy.value) return
+  if (!studyReady.value || busy.value) return
   audioUnlocked = true
   speak(speechText())
 }
@@ -134,7 +141,7 @@ function haptic() {
 }
 
 function choosePage(page: CardPage) {
-  if (busy.value || !currentWord.value) return
+  if (!studyReady.value || busy.value || !currentWord.value) return
   if (study.value.page === page) {
     unlockAudio()
     return
@@ -147,7 +154,7 @@ function choosePage(page: CardPage) {
 
 function vote(decision: Decision) {
   const current = currentWord.value
-  if (busy.value || !current || showImport.value) return
+  if (!studyReady.value || busy.value || !current || showImport.value) return
   const turn = study.value.turn
   audioUnlocked = true
   pointer = null
@@ -162,7 +169,7 @@ function vote(decision: Decision) {
   }
   stopSpeech()
   haptic()
-  const duration = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 250
+  const duration = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : swipeDuration
   voteTimer = setTimeout(() => {
     resetMotion.value = true
     exit.value = null
@@ -176,7 +183,7 @@ function vote(decision: Decision) {
 }
 
 function chooseCategory(category: StudyCategory) {
-  if (busy.value) return
+  if (!studyReady.value || busy.value) return
   const next = study.value.category === category ? null : category
   if (submit({ type: 'mode', turn: study.value.turn, category: next })) {
     if (pointer !== null) {
@@ -188,20 +195,20 @@ function chooseCategory(category: StudyCategory) {
 }
 
 function rewind() {
-  if (busy.value || !study.value.canRewind || !submit({ type: 'rewind', turn: study.value.turn })) return
+  if (!studyReady.value || busy.value || !study.value.canRewind || !submit({ type: 'rewind', turn: study.value.turn })) return
   haptic()
   audioUnlocked = true
   speakAutomatically()
 }
 
 function nextPrestige() {
-  if (study.value.completedWordCount === null || !submit({ type: 'start', turn: study.value.turn })) return
+  if (!studyReady.value || study.value.completedWordCount === null || !submit({ type: 'start', turn: study.value.turn })) return
   audioUnlocked = true
   speakAutomatically()
 }
 
 function pointerDown(event: PointerEvent) {
-  if (!event.isPrimary || event.button !== 0 || busy.value || !currentWord.value) return
+  if (!studyReady.value || !event.isPrimary || event.button !== 0 || busy.value || !currentWord.value) return
   if (!(event.currentTarget instanceof HTMLElement) || !(event.target instanceof Element)) return
   if (event.target.closest('button')) return
   pointer = { id: event.pointerId, x: event.clientX, y: event.clientY }
@@ -210,14 +217,14 @@ function pointerDown(event: PointerEvent) {
 }
 
 function pointerMove(event: PointerEvent) {
-  if (pointer?.id !== event.pointerId) return
+  if (!studyReady.value || pointer?.id !== event.pointerId) return
   const dx = event.clientX - pointer.x
   const dy = event.clientY - pointer.y
   offset.value = Math.abs(dx) > Math.abs(dy) ? dx : 0
 }
 
 function finishPointer(event: PointerEvent) {
-  if (pointer?.id !== event.pointerId) return
+  if (!studyReady.value || pointer?.id !== event.pointerId) return
   const dx = event.clientX - pointer.x
   const dy = event.clientY - pointer.y
   pointer = null
@@ -236,14 +243,14 @@ function finishPointer(event: PointerEvent) {
 }
 
 function openImport() {
-  if (busy.value) return
+  if (!studyReady.value || busy.value) return
   stopSpeech()
-  showImport.value = true
+  panel.value = account.value ? 'mode' : 'import'
   window.scrollTo(0, 0)
 }
 
 function returnToStudy() {
-  showImport.value = false
+  panel.value = 'study'
   audioUnlocked = true
   window.scrollTo(0, 0)
   speakAutomatically()
@@ -253,11 +260,26 @@ async function leaveSession() {
   try {
     await signOut()
     stopSpeech()
-    showImport.value = false
+    panel.value = 'study'
   } catch {
     notice.value = 'サインアウトできませんでした。接続を確認してください。'
   }
 }
+
+watch(sessionStatus, status => {
+  if (status === 'ready') return
+  panel.value = 'study'
+  stopSpeech()
+  audioUnlocked = false
+  clearTimeout(voteTimer)
+  if (resetFrame !== undefined) cancelAnimationFrame(resetFrame)
+  pointer = null
+  leaving.value = null
+  exit.value = null
+  offset.value = 0
+  dragging.value = false
+  resetMotion.value = false
+})
 </script>
 
 <template>
@@ -278,12 +300,15 @@ async function leaveSession() {
     </header>
 
     <OwnerSignIn v-if="sessionStatus === 'signed-out'" :login="signIn" />
-    <template v-else-if="studyReady && showImport">
-      <ImportPanel :before-import="beforeImport" :refresh-study="refresh" @back="returnToStudy" />
-      <button class="owner-signout" type="button" @click="leaveSession">Sign out</button>
+    <ModePanel v-else-if="studyReady && panel === 'mode' && account" :account="account" :held-count="heldCount"
+      @close="returnToStudy" @import="panel = 'import'" @signout="leaveSession" />
+    <template v-else-if="studyReady && panel === 'import' && account?.role !== 'member'">
+      <ImportPanel :before-import="beforeImport" :refresh-study="async () => { await refresh() }" :headers="accountHeaders" :back-to-mode="Boolean(account)"
+        @back="account ? (panel = 'mode') : returnToStudy()" />
+      <button v-if="!account" class="owner-signout" type="button" @click="leaveSession">Sign out</button>
     </template>
 
-    <section v-else aria-label="Study" @click="studyReady && unlockAudio()">
+    <section v-else aria-label="Study" :aria-busy="sessionStatus === 'loading'" @click="studyReady && unlockAudio()">
       <PrestigeStamps :stamps="shownStamps" />
       <StudyProgress
         :counts="progressCounts"
@@ -321,10 +346,11 @@ async function leaveSession() {
         <article v-else class="word-card study-status-card" aria-label="Study connection">
           <div v-if="sessionStatus === 'loading'" class="study-status" role="status" :data-sync-stage="startupStage">
             <span class="study-spinner" aria-hidden="true" />
-            <p>Synchronizing…</p>
+            <p>Synchronizing...</p>
+            <p class="study-status-detail">Preparing your study session</p>
           </div>
           <div v-else class="study-status">
-            <p role="alert">Unable to synchronize.</p>
+            <p role="alert">Unable to synchronize</p>
             <button class="primary-button" type="button" @click="openSession()">Retry</button>
           </div>
         </article>

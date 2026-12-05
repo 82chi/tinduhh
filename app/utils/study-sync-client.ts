@@ -1,14 +1,16 @@
 import type { StudyBootstrap } from './study-contract'
-import { decodeSnapshot, SYNC_CHUNK_BYTES, type StudySyncStart, type SyncEncoding, type SyncPlan } from './study-sync'
+import { decodeSnapshot, SYNC_CHUNK_BYTES, type StudySyncAccount, type StudySyncStart, type SyncEncoding, type SyncPlan } from './study-sync'
 import type { VocabularyWord } from './vocabulary'
 
-type LoadedStudy = StudyBootstrap & { firstCard?: VocabularyWord, currentId?: string | null }
+export type LoadedStudy = StudyBootstrap & {
+  firstCard?: VocabularyWord, currentId?: string | null, catalogRevision?: number, account?: StudySyncAccount | null
+}
 export interface StudySyncTransport {
   start(encoding: SyncEncoding): Promise<StudySyncStart>
   legacy(): Promise<StudyBootstrap>
   chunk(revision: number, index: number, plan: SyncPlan, signal: AbortSignal):
     Promise<{ bytes: Uint8Array, headers: Headers }>
-  revision(): Promise<number>
+  revision(): Promise<number | { revision: number, catalogRevision?: number }>
 }
 
 const chunkConcurrency = 4
@@ -86,7 +88,10 @@ export async function receiveStudySync(transport: StudySyncTransport, encoding: 
     if (start.kind !== 'chunks') throw new Error('Unsupported study sync response')
     try {
       const study = await readChunks(start, transport)
-      if (await transport.revision() === start.revision) return { ...start, study }
+      const latest = await transport.revision()
+      const revision = typeof latest === 'number' ? latest : latest.revision
+      const catalog = typeof latest === 'number' ? undefined : latest.catalogRevision
+      if (revision === start.revision && catalog === start.catalogRevision) return { ...start, study }
     } catch (error) {
       if (statusOf(error) !== 409) throw error
     }
@@ -94,20 +99,35 @@ export async function receiveStudySync(transport: StudySyncTransport, encoding: 
   throw new Error('Study changed during synchronization')
 }
 
-export function fetchStudySync(): Promise<LoadedStudy> {
-  const options = { timeout: 15_000, retry: 0 as const }
+export function fetchStudySync(headers?: Record<string, string>, signal?: AbortSignal, bootstrap = false): Promise<LoadedStudy> {
+  const options = { timeout: 15_000, retry: 0 as const, headers, signal }
   const encoding = typeof DecompressionStream === 'function' ? 'gzip' : 'identity'
   return receiveStudySync({
-    start: encoding => $fetch<StudySyncStart>('/api/study/sync', { ...options, query: { encoding } }),
+    async start(encoding) {
+      const data = await $fetch<StudySyncStart>('/api/study/sync', { ...options, query: { encoding, bootstrap: bootstrap ? '1' : undefined } })
+      if (bootstrap && data.account) options.headers = { 'X-Tinduh-Account': data.account.userId }
+      return data
+    },
     legacy: () => $fetch<StudyBootstrap>('/api/study', options),
     async chunk(revision, index, plan, signal) {
-      const response = await $fetch.raw<ArrayBuffer>('/api/study/sync/chunk', {
-        ...options, signal, responseType: 'arrayBuffer',
-        query: { revision, index, encoding: plan.encoding, digest: plan.digest },
-      })
-      if (!response._data) throw new Error('Missing study sync chunk')
-      return { bytes: new Uint8Array(response._data), headers: response.headers }
+      const combined = new AbortController()
+      const abort = () => combined.abort()
+      const signals = options.signal ? [options.signal, signal] : [signal]
+      for (const source of signals) {
+        if (source.aborted) abort()
+        else source.addEventListener('abort', abort, { once: true })
+      }
+      try {
+        const response = await $fetch.raw<ArrayBuffer>('/api/study/sync/chunk', {
+          ...options, signal: combined.signal, responseType: 'arrayBuffer',
+          query: { revision, index, encoding: plan.encoding, digest: plan.digest, ...(plan.scopeKey ? { scopeKey: plan.scopeKey } : {}) },
+        })
+        if (!response._data) throw new Error('Missing study sync chunk')
+        return { bytes: new Uint8Array(response._data), headers: response.headers }
+      } finally {
+        for (const source of signals) source.removeEventListener('abort', abort)
+      }
     },
-    revision: () => $fetch<{ revision: number }>('/api/study/revision', options).then(value => value.revision),
+    revision: () => $fetch<{ revision: number, catalogRevision?: number }>('/api/study/revision', options),
   }, encoding)
 }
