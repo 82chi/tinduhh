@@ -16,6 +16,60 @@ export interface StudySyncTransport {
 const chunkConcurrency = 4
 const statusOf = (error: unknown) => (error as { statusCode?: number } | null)?.statusCode
 
+export function createStudySyncDeadline(parent?: AbortSignal, timeout = 15_000) {
+  const controller = new AbortController()
+  const { signal } = controller
+  const expiresAt = Date.now() + timeout
+  let error: DOMException | undefined
+
+  function abort(reason: DOMException) {
+    if (signal.aborted) return
+    error = reason
+    controller.abort()
+  }
+  const cancel = () => abort(new DOMException('Study synchronization cancelled', 'AbortError'))
+  const timeOut = () => abort(new DOMException('Study synchronization timed out', 'TimeoutError'))
+
+  function expireIfOverdue() {
+    if (Date.now() >= expiresAt) timeOut()
+    return error?.name === 'TimeoutError'
+  }
+
+  function check() {
+    expireIfOverdue()
+    if (error) throw error
+  }
+
+  async function run<T>(operation: () => Promise<T>) {
+    if (parent?.aborted) cancel()
+    check()
+    parent?.addEventListener('abort', cancel, { once: true })
+    const timer = setTimeout(timeOut, Math.max(0, expiresAt - Date.now()))
+    let rejectOnAbort: (() => void) | undefined
+    const interrupted = new Promise<never>((_, reject) => {
+      rejectOnAbort = () => reject(error)
+      signal.addEventListener('abort', rejectOnAbort, { once: true })
+    })
+    try {
+      // A suspended stream or other task can settle late even after its signal is aborted.
+      const result = await Promise.race([Promise.resolve().then(() => {
+        check()
+        return operation()
+      }), interrupted])
+      check()
+      return result
+    } finally {
+      clearTimeout(timer)
+      parent?.removeEventListener('abort', cancel)
+      if (rejectOnAbort) signal.removeEventListener('abort', rejectOnAbort)
+    }
+  }
+
+  return { signal, check, expireIfOverdue, run }
+}
+
+export type StudySyncDeadline = ReturnType<typeof createStudySyncDeadline>
+
 function verifyPlan(plan: SyncPlan, revision: number) {
   if (!Number.isSafeInteger(revision) || revision < 0 ||
     !Number.isSafeInteger(plan.bytes) || plan.bytes <= 0 ||
@@ -100,10 +154,12 @@ export async function receiveStudySync(transport: StudySyncTransport, encoding: 
 }
 
 export function fetchStudySync(headers?: Record<string, string>, signal?: AbortSignal, bootstrap = false): Promise<LoadedStudy> {
-  const options = { timeout: 15_000, retry: 0 as const, headers, signal }
+  const deadline = createStudySyncDeadline(signal)
+  const options = { retry: 0 as const, headers, signal: deadline.signal }
   const encoding = typeof DecompressionStream === 'function' ? 'gzip' : 'identity'
-  return receiveStudySync({
+  return deadline.run(() => receiveStudySync({
     async start(encoding) {
+      deadline.check()
       const data = await $fetch<StudySyncStart>('/api/study/sync', { ...options, query: { encoding, bootstrap: bootstrap ? '1' : undefined } })
       if (bootstrap && data.account) options.headers = { 'X-Tinduh-Account': data.account.userId }
       return data
@@ -112,7 +168,7 @@ export function fetchStudySync(headers?: Record<string, string>, signal?: AbortS
     async chunk(revision, index, plan, signal) {
       const combined = new AbortController()
       const abort = () => combined.abort()
-      const signals = options.signal ? [options.signal, signal] : [signal]
+      const signals = [options.signal, signal]
       for (const source of signals) {
         if (source.aborted) abort()
         else source.addEventListener('abort', abort, { once: true })
@@ -129,5 +185,5 @@ export function fetchStudySync(headers?: Record<string, string>, signal?: AbortS
       }
     },
     revision: () => $fetch<{ revision: number, catalogRevision?: number }>('/api/study/revision', options),
-  }, encoding)
+  }, encoding))
 }

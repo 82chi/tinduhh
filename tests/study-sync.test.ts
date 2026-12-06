@@ -4,11 +4,44 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { sampleWords } from '../app/data/sample'
 import { StudySession } from '../app/utils/study'
 import { decodeSnapshot, encodeSnapshot, SYNC_CHUNK_BYTES, type StudySyncStart } from '../app/utils/study-sync'
-import { fetchStudySync, receiveStudySync, type StudySyncTransport } from '../app/utils/study-sync-client'
+import { createStudySyncDeadline, fetchStudySync, receiveStudySync, type StudySyncTransport } from '../app/utils/study-sync-client'
 import { packStudySnapshot, serializeStudyStart } from '../server/utils/study-sync'
 
 const header = { revision: 12, audioEnabled: false, total: 4, counts: { dope: 0, nope: 0, unseen: 4 },
   category: null, currentId: 'a', stampCount: 0 } as const
+
+test('sync deadline settles even when the underlying task ignores abort', async () => {
+  const deadline = createStudySyncDeadline(undefined, 30)
+  let finish!: (value: string) => void
+  const oldResponse = new Promise<string>(resolve => { finish = resolve })
+  const result = deadline.run(() => oldResponse)
+  await assert.rejects(result, { name: 'TimeoutError' })
+  assert.equal(deadline.signal.aborted, true)
+  finish('stale account')
+  await assert.rejects(result, { name: 'TimeoutError' })
+})
+
+test('sync deadline preserves account cancellation and does not start if already cancelled', async () => {
+  const account = new AbortController()
+  const operation = createStudySyncDeadline(account.signal)
+  const result = operation.run(() => new Promise<never>(() => {}))
+  account.abort()
+  await assert.rejects(result, { name: 'AbortError' })
+  assert.equal(operation.signal.aborted, true)
+  await assert.rejects(createStudySyncDeadline(account.signal).run(async () => assert.fail('Started after cancellation')), { name: 'AbortError' })
+})
+
+test('resuming before the wall-clock deadline leaves sync running; resuming after it expires the request', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 2_000 })
+  const deadline = createStudySyncDeadline()
+  const result = deadline.run(() => new Promise<never>(() => {}))
+  t.mock.timers.setTime(16_999)
+  assert.equal(deadline.expireIfOverdue(), false)
+  assert.equal(deadline.signal.aborted, false)
+  t.mock.timers.setTime(17_000)
+  assert.equal(deadline.expireIfOverdue(), true)
+  await assert.rejects(result, { name: 'TimeoutError' })
+})
 
 test('a small snapshot uses one response and includes the first card and original snapshot', async () => {
   const study = new StudySession(['a', 'b', 'c', 'd'], 20).snapshot()
