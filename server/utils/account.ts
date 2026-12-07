@@ -26,12 +26,13 @@ export async function setAccountContext(sql: PoolClient, userId: string) {
   await sql.query("SELECT set_config('tinduh.user_id', $1, true)", [userId])
 }
 
-export async function withStudyAccount<T>(event: H3Event, run: (sql: PoolClient, account?: Account) => Promise<T>, access?: 'owner' | 'command', timing?: DatabaseTiming) {
+export async function withStudyAccount<T>(event: H3Event, run: (sql: PoolClient, account?: Account) => Promise<T>,
+  access?: 'owner' | 'command', timing?: DatabaseTiming, boundedStudyRead = false) {
   if (!multiUserEnabled()) {
     const started = performance.now()
     await requireOwner(event)
     timing?.('auth', performance.now() - started)
-    return transact(sql => run(sql), timing)
+    return transact(sql => run(sql), timing, boundedStudyRead)
   }
   privateResponse(event)
   const token = getCookie(event, cookie)
@@ -51,7 +52,7 @@ export async function withStudyAccount<T>(event: H3Event, run: (sql: PoolClient,
       throw createError({ statusCode: 403, statusMessage: 'Account is not authorized' })
     }
     return run(sql, { userId: account.userId, role: account.role, email: account.email })
-  }, timing)
+  }, timing, boundedStudyRead)
 }
 
 export async function throttleAuth(bucket: string, subject: string, limit: number, sql?: PoolClient) {

@@ -17,6 +17,6 @@ export default defineEventHandler(async (event) => {
     setResponseHeader(event, 'X-Tinduh-Chunk-Index', String(index))
     setResponseHeader(event, 'X-Tinduh-Snapshot', digest)
     return result
-  })
+  }, undefined, undefined, true)
   return send(event, bytes, 'application/octet-stream')
 })

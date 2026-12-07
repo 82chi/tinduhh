@@ -45,13 +45,14 @@ export function database() {
   return pool
 }
 
-export async function transact<T>(run: (client: PoolClient) => Promise<T>, timing?: DatabaseTiming): Promise<T> {
+export async function transact<T>(run: (client: PoolClient) => Promise<T>, timing?: DatabaseTiming, boundedStudyRead = false): Promise<T> {
   const started = performance.now()
   const client = await database().connect()
   timing?.('db_connect', performance.now() - started)
   try {
     const begin = performance.now()
     await client.query('BEGIN')
+    if (boundedStudyRead) await client.query("SET LOCAL lock_timeout = '3s'; SET LOCAL statement_timeout = '8s'")
     timing?.('db_begin', performance.now() - begin)
     const result = await run(client)
     const commit = performance.now()
@@ -60,6 +61,10 @@ export async function transact<T>(run: (client: PoolClient) => Promise<T>, timin
     return result
   } catch (error) {
     await client.query('ROLLBACK').catch(() => undefined)
+    const code = (error as { code?: string } | null)?.code
+    if (boundedStudyRead && (code === '55P03' || code === '57014')) {
+      throw createError({ statusCode: 503, statusMessage: 'Study database is temporarily busy' })
+    }
     throw error
   } finally {
     client.release()

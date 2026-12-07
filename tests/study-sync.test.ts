@@ -4,11 +4,36 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { sampleWords } from '../app/data/sample'
 import { StudySession } from '../app/utils/study'
 import { decodeSnapshot, encodeSnapshot, SYNC_CHUNK_BYTES, type StudySyncStart } from '../app/utils/study-sync'
-import { createStudySyncDeadline, fetchStudySync, receiveStudySync, type StudySyncTransport } from '../app/utils/study-sync-client'
+import { createStudySyncDeadline, fetchStudySync, receiveStudySync, requireStudyAck, studyRecoveryDelay,
+  StudySyncResponseError, type StudySyncTransport } from '../app/utils/study-sync-client'
 import { packStudySnapshot, serializeStudyStart } from '../server/utils/study-sync'
 
 const header = { revision: 12, audioEnabled: false, total: 4, counts: { dope: 0, nope: 0, unseen: 4 },
   category: null, currentId: 'a', stampCount: 0 } as const
+
+test('startup retry is bounded, respects Retry-After, and stops on authorization errors', () => {
+  for (const statusCode of [408, 409, 425, 500, 502, 503, 504]) {
+    assert.equal(studyRecoveryDelay({ statusCode }, 0, 0, 0.5), 750)
+    assert.equal(studyRecoveryDelay({ statusCode }, 1, 0, 0.5), 1500)
+    assert.equal(studyRecoveryDelay({ statusCode }, 2, 0, 0.5), undefined)
+  }
+  for (const statusCode of [400, 401, 403, 413, 422]) assert.equal(studyRecoveryDelay({ statusCode }, 0), undefined)
+  assert.equal(studyRecoveryDelay({ name: 'AbortError' }, 0), undefined)
+  assert.equal(studyRecoveryDelay({ name: 'FetchError' }, 0, 0, 0.5), 750)
+  assert.equal(studyRecoveryDelay(new DOMException('', 'TimeoutError'), 0, 0, 0.5), 750)
+  const rateLimit = (value: string) => ({ statusCode: 429, response: { headers: new Headers({ 'Retry-After': value }) } })
+  assert.equal(studyRecoveryDelay(rateLimit('9'), 0), 9000)
+  assert.equal(studyRecoveryDelay(rateLimit('Thu, 01 Jan 1970 00:00:09 GMT'), 0, 1000), 8000)
+  assert.equal(studyRecoveryDelay(rateLimit('60'), 0), undefined)
+})
+
+test('only a receipt for the expected revision acknowledges an outbox operation', () => {
+  requireStudyAck({ appliedRevision: 8, revision: 13 }, 8)
+  for (const receipt of [null, '<html/>', {}, { appliedRevision: 3, revision: 8 },
+    { appliedRevision: 8, revision: 7 }, { appliedRevision: 8, revision: Infinity }]) {
+    assert.throws(() => requireStudyAck(receipt, 8), StudySyncResponseError)
+  }
+})
 
 test('sync deadline settles even when the underlying task ignores abort', async () => {
   const deadline = createStudySyncDeadline(undefined, 30)

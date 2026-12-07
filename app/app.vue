@@ -4,7 +4,7 @@ import ModePanel from './components/ModePanel.vue'
 import type { CardPage, Decision, StudyCategory } from './utils/study'
 import type { VocabularyWord } from './utils/vocabulary'
 
-const { account, accountHeaders, heldCount, study, word, audioEnabled, selectiveStudyEnabled, sessionStatus, startupStage, cardStatus, notice, starting, submit,
+const { account, accountHeaders, heldCount, study, word, audioEnabled, selectiveStudyEnabled, sessionStatus, startupStage, startupReference, cardStatus, notice, starting, submit,
   refresh, openSession, signIn, signOut, beforeImport, prefetch } = useTinduhStudy()
 const ImportPanel = defineAsyncComponent(() => import('./components/ImportPanel.vue'))
 const leaving = shallowRef<{ word: VocabularyWord, page: CardPage, lastSeen: string } | null>(null)
@@ -351,6 +351,7 @@ watch(sessionStatus, status => {
           </div>
           <div v-else class="study-status">
             <p role="alert">Unable to synchronize</p>
+            <p v-if="startupReference" class="study-status-detail">Sync ID {{ startupReference }}</p>
             <button class="primary-button" type="button" @click="openSession()">Retry</button>
           </div>
         </article>

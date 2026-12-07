@@ -1,6 +1,7 @@
 import { applyStudyCommand, CARD_WINDOW, type StudyAck, type StudyCommand, type StudyRequest } from '../utils/study-contract'
 import { StudySession } from '../utils/study'
-import { createStudySyncDeadline, fetchStudySync, type LoadedStudy, type StudySyncDeadline } from '../utils/study-sync-client'
+import { createStudySyncDeadline, fetchStudySync, requireStudyAck, statusOf, StudySyncResponseError,
+  studyRecoveryDelay, type LoadedStudy, type StudySyncDeadline } from '../utils/study-sync-client'
 import type { StudySyncAccount } from '../utils/study-sync'
 import { accountChangeKey, accountOutbox, heldOutboxCount, holdOutbox, legacyOutbox, migrateOwnerOutbox, readOutbox } from '../utils/study-outbox'
 import type { VocabularyWord } from '../utils/vocabulary'
@@ -12,10 +13,8 @@ interface AccountScope {
 }
 interface OpeningSession {
   deadline: StudySyncDeadline
-  backgrounded: boolean
   promise: Promise<void>
 }
-const statusOf = (error: unknown) => (error as { statusCode?: number } | null)?.statusCode
 
 export function useTinduhStudy() {
   const account = shallowRef<StudySyncAccount>()
@@ -25,6 +24,7 @@ export function useTinduhStudy() {
   const selectiveStudyEnabled = ref(true)
   const sessionStatus = ref<'loading' | 'signed-out' | 'ready' | 'unavailable'>('loading')
   const startupStage = ref<'authentication' | 'study' | 'card'>('authentication')
+  const startupReference = ref('')
   const cardStatus = ref<'loading' | 'unavailable' | 'idle'>('idle')
   const notice = ref('')
   const starting = ref(false)
@@ -47,11 +47,19 @@ export function useTinduhStudy() {
   let scope: AccountScope | undefined
   let checking: AccountScope | undefined
   let opening: OpeningSession | undefined
-  let retryOnResume = false
+  let recoveryTimer: ReturnType<typeof setTimeout> | undefined
+  let recoverAt: number | undefined
+  let recoveredAttempts = 0
+  let recoverAfterReconnect = false
+  let wasOffline = false
 
   function clearSession(status: typeof sessionStatus.value) {
     opening = undefined
-    retryOnResume = false
+    clearTimeout(recoveryTimer)
+    recoverAt = undefined
+    recoveredAttempts = 0
+    recoverAfterReconnect = false
+    startupReference.value = ''
     controller.abort()
     controller = new AbortController()
     scope = undefined
@@ -126,7 +134,7 @@ export function useTinduhStudy() {
     startup?.check()
     const restored = StudySession.restore(data.study)
     if ((data.currentId !== undefined && data.currentId !== (restored.currentId ?? null)) ||
-      (data.firstCard && data.firstCard.id !== restored.currentId)) throw new Error('Study sync card did not match')
+      (data.firstCard && data.firstCard.id !== restored.currentId)) throw new StudySyncResponseError('Study sync card did not match')
     const sameCatalog = catalogRevision === data.catalogRevision
     const id = restored.currentId
     let first = data.firstCard ?? (id && sameCatalog ? cards.value.get(id) : undefined)
@@ -138,7 +146,7 @@ export function useTinduhStudy() {
       })
       const rows = await (startup ? getCard() : deadline.run(getCard))
       first = rows.find(row => row.id === id)
-      if (!first) throw new Error('Current study card is missing')
+      if (!first) throw new StudySyncResponseError('Current study card is missing')
     }
     startup?.check()
     if (scope !== active || changed !== localChanges) return false
@@ -173,6 +181,7 @@ export function useTinduhStudy() {
       return restored
     } catch (error) {
       if (scope !== active || startup?.signal.aborted) return false
+      if (startup) throw error
       handleAccountError(error, active)
       if (scope === active && sessionStatus.value === 'ready') notice.value = '接続できません。接続が戻り次第、同期します。'
       return false
@@ -208,6 +217,7 @@ export function useTinduhStudy() {
         }))
         startup?.check()
         if (scope !== active) return
+        requireStudyAck(ack, item.revision + 1)
         revision = Math.max(revision, ack.appliedRevision)
         restoreAfterFlush ||= item.command.type === 'start' || ack.revision !== ack.appliedRevision
         localStorage.removeItem(key)
@@ -217,7 +227,10 @@ export function useTinduhStudy() {
       } catch (error) {
         if (scope !== active || startup?.signal.aborted) return
         const status = statusOf(error)
-        if (status === 401 || status === 403) handleAccountError(error, active)
+        if (status === 401 || status === 403) {
+          if (startup) throw error
+          handleAccountError(error, active)
+        }
         else if (status === 409 || status === 400 || status === 422) {
           holdOutbox(localStorage, active.prefix, pending)
           heldCount.value = heldOutboxCount(localStorage, active.prefix)
@@ -225,6 +238,7 @@ export function useTinduhStudy() {
           restoreAfterFlush = true
           notice.value = '同期できなかった操作は、このアカウントの端末内に保留しました。'
         } else {
+          if (startup) throw error
           notice.value = '接続待ちです。操作をこの端末に保持して再送します。'
           scheduleRetry(active)
         }
@@ -241,7 +255,8 @@ export function useTinduhStudy() {
     try {
       if (pending.length) {
         if (navigator.locks) {
-          await navigator.locks.request(active.prefix, { ifAvailable: true }, async lock => {
+          const options = startup ? { signal: startup.signal } : { ifAvailable: true }
+          await navigator.locks.request(active.prefix, options, async lock => {
             if (scope !== active) return
             if (lock) await sendPending(active, startup)
             else scheduleRetry(active)
@@ -256,8 +271,9 @@ export function useTinduhStudy() {
         }
         restoreAfterFlush = false
       }
-    } catch {
-      if (scope === active && !startup?.signal.aborted) {
+    } catch (error) {
+      if (startup) throw error
+      if (scope === active) {
         notice.value = '端末内の操作を処理できません。操作の保存領域を確認してください。'
         scheduleRetry(active)
       }
@@ -333,40 +349,53 @@ export function useTinduhStudy() {
     finally { if (checking === active) checking = undefined }
   }
 
-  function openSession(authenticated = false, replace = false): Promise<void> {
+  function scheduleRecovery() {
+    clearTimeout(recoveryTimer)
+    if (opening || recoverAt === undefined || document.hidden || navigator.onLine === false) return
+    recoveryTimer = setTimeout(() => {
+      if (opening || recoverAt === undefined || document.hidden || navigator.onLine === false) return
+      if (Date.now() < recoverAt) { scheduleRecovery(); return }
+      void openSession(false, false, recoveredAttempts + 1)
+    }, Math.max(0, recoverAt - Date.now()))
+  }
+
+  function openSession(authenticated = false, replace = false, attempts = 0): Promise<void> {
     if (opening && !replace) return opening.promise
     clearSession('loading')
+    recoveredAttempts = attempts
     startupStage.value = authenticated ? 'study' : 'authentication'
+    const syncId = globalThis.crypto?.randomUUID?.()
     const deadline = createStudySyncDeadline(controller.signal)
     const attempt: OpeningSession = {
       deadline,
-      backgrounded: document.hidden,
-      promise: deadline.run(() => restoreSession(deadline)),
+      promise: deadline.run(() => restoreSession(deadline, syncId)),
     }
     opening = attempt
     attempt.promise = attempt.promise.catch(error => {
       if (opening !== attempt) return
       const signedOut = statusOf(error) === 401
-      const resume = !signedOut && attempt.backgrounded && deadline.expireIfOverdue()
       clearSession(signedOut ? 'signed-out' : 'unavailable')
-      if (resume) {
-        retryOnResume = true
-        if (!document.hidden) void openSession()
-      }
+      if (signedOut) return
+      startupReference.value = syncId ?? ''
+      recoveredAttempts = attempts
+      const wait = studyRecoveryDelay(error, attempts)
+      if (wait !== undefined) recoverAt = Date.now() + wait
+      recoverAfterReconnect = wait !== undefined || (attempts >= 2 && studyRecoveryDelay(error, 0) !== undefined)
+      scheduleRecovery()
     }).finally(() => { if (opening === attempt) opening = undefined })
     return attempt.promise
   }
 
-  async function restoreSession(deadline: StudySyncDeadline) {
+  async function restoreSession(deadline: StudySyncDeadline, syncId?: string) {
     const { signal } = deadline
-    let data = await fetchStudySync(undefined, signal, true)
+    let data = await fetchStudySync(undefined, signal, true, syncId)
     let identity = data.account ?? undefined
     // Older servers need a separate session lookup before using account storage.
     if (data.account === undefined) {
       try {
         deadline.check()
         identity = await $fetch<StudySyncAccount>('/api/auth/session', { signal, retry: 0 })
-        data = await fetchStudySync({ 'X-Tinduh-Account': identity.userId }, signal)
+        data = await fetchStudySync({ 'X-Tinduh-Account': identity.userId }, signal, false, syncId)
       } catch (error) {
         if (statusOf(error) !== 404) throw error
       }
@@ -394,13 +423,16 @@ export function useTinduhStudy() {
       deadline.check()
       notice.value = '端末上の同期データを読み込めませんでした。'
     }
-    if (!await restoreSnapshot(data, active, localChanges, deadline)) return
+    if (!await restoreSnapshot(data, active, localChanges, deadline)) {
+      if (scope === active) throw new StudySyncResponseError('Study state changed during startup')
+      return
+    }
     if (scope === active && pending.length) {
       restoreAfterFlush = true
       const saved = await flush(deadline)
       deadline.check()
       if (!saved) {
-        if (scope === active) sessionStatus.value = 'unavailable'
+        if (scope === active) throw new StudySyncResponseError('Pending operations could not be reconciled')
         return
       }
     }
@@ -446,32 +478,38 @@ export function useTinduhStudy() {
     if (event.key === accountChangeKey) void openSession(false, true)
   }
 
-  function markBackgrounded() {
-    if (opening) opening.backgrounded = true
-  }
-
   function resumeSession() {
-    if (document.hidden) { markBackgrounded(); return }
-    if (opening) {
-      opening.backgrounded = opening.deadline.expireIfOverdue()
+    if (navigator.onLine === false) {
+      wasOffline = true
+      clearTimeout(recoveryTimer)
       return
     }
-    if (retryOnResume) void openSession()
+    if (document.hidden) { clearTimeout(recoveryTimer); return }
+    const reconnected = wasOffline
+    wasOffline = false
+    if (opening) {
+      opening.deadline.expireIfOverdue()
+      return
+    }
+    if (sessionStatus.value === 'unavailable') {
+      if (reconnected && recoverAfterReconnect && recoverAt === undefined) {
+        recoveredAttempts = 0
+        recoverAt = Date.now()
+      }
+      scheduleRecovery()
+    }
     else void checkForChanges()
-  }
-
-  function handlePageShow(event: PageTransitionEvent) {
-    if (event.persisted || opening || retryOnResume) resumeSession()
   }
 
   onMounted(() => {
     void openSession()
     poll = setInterval(() => { void checkForChanges() }, 15_000)
-    window.addEventListener('online', checkForChanges)
+    window.addEventListener('online', resumeSession)
+    window.addEventListener('offline', resumeSession)
+    window.addEventListener('focus', resumeSession)
     window.addEventListener('storage', handleStorage)
     document.addEventListener('visibilitychange', resumeSession)
-    window.addEventListener('pagehide', markBackgrounded)
-    window.addEventListener('pageshow', handlePageShow)
+    window.addEventListener('pageshow', resumeSession)
   })
 
   onUnmounted(() => {
@@ -479,13 +517,15 @@ export function useTinduhStudy() {
     controller.abort()
     clearInterval(poll)
     clearTimeout(retry)
-    window.removeEventListener('online', checkForChanges)
+    clearTimeout(recoveryTimer)
+    window.removeEventListener('online', resumeSession)
+    window.removeEventListener('offline', resumeSession)
+    window.removeEventListener('focus', resumeSession)
     window.removeEventListener('storage', handleStorage)
     document.removeEventListener('visibilitychange', resumeSession)
-    window.removeEventListener('pagehide', markBackgrounded)
-    window.removeEventListener('pageshow', handlePageShow)
+    window.removeEventListener('pageshow', resumeSession)
   })
 
-  return { account, accountHeaders, heldCount, study, word, audioEnabled, selectiveStudyEnabled, sessionStatus, startupStage,
+  return { account, accountHeaders, heldCount, study, word, audioEnabled, selectiveStudyEnabled, sessionStatus, startupStage, startupReference,
     cardStatus, notice, starting, submit, refresh, openSession, signIn, signOut, beforeImport, prefetch }
 }
