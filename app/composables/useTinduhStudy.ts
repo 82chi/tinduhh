@@ -195,6 +195,7 @@ export function useTinduhStudy() {
         if (hasLease(active)) {
           enableShell()
           prepareCatalog(active)
+          cacheCardWindow(active)
         }
       }).finally(() => {
         if (checkpointWrite === write) {
@@ -207,6 +208,17 @@ export function useTinduhStudy() {
       enableShell()
       prepareCatalog(active)
     }
+  }
+
+  function cacheCardWindow(active: AccountScope) {
+    if (scope !== active || !localStore || !hasLease(active) || catalogRevision === undefined) return
+    const window = study.value.nextCardIds(CARD_WINDOW).flatMap(id => {
+      const card = cards.value.get(id)
+      return card ? [card] : []
+    })
+    if (window.length > 1) void localStore.cardWindow({
+      generation: catalogRevision, revision: projectedRevision, cards: window,
+    }).catch(() => undefined)
   }
 
   function acceptOnlineAccount(identity: StudySyncAccount | undefined, active: AccountScope) {
@@ -298,10 +310,17 @@ export function useTinduhStudy() {
       }
       triggerRef(cards)
       cardStatus.value = study.value.currentId && !word.value ? 'unavailable' : 'idle'
+      if (rows.length) cacheCardWindow(active)
     }
     const current = deadline.run(async () => {
       if (localStore && hasLease(active) && (localCatalog?.generation === catalogRevision || !connected.value || !verified.value)) {
-        const saved = await localStore.words(missing).catch(() => [])
+        const store = localStore
+        const currentId = study.value.currentId
+        if (currentId && missing.includes(currentId)) {
+          const first = await store.words([currentId]).catch(() => [])
+          applyCards(first.map(item => item.word))
+        }
+        const saved = await store.words(missing.filter(id => !cards.value.has(id))).catch(() => [])
         applyCards(saved.map(item => item.word))
       }
       const remaining = missing.filter(id => !cards.value.has(id))
@@ -733,21 +752,24 @@ export function useTinduhStudy() {
         const store = await openOfflineStore(lease.userId)
         try {
           deadline.check()
-          const [checkpoint, catalog] = await Promise.all([store.read('checkpoint'), store.read('catalog')])
+          const [checkpoint, catalog, cardWindow] = await Promise.all([store.read('checkpoint'), store.read('catalog'), store.read('window')])
           if (!checkpoint) { store.close(); return }
           const restored = restoreOfflineStudy(checkpoint, confirmed, queued, catalog)
           const id = restored.model.currentId
-          const first = !id ? undefined : checkpoint.firstCard?.id === id ? checkpoint.firstCard : (await store.words([id]))[0]?.word
+          const cachedCards = new Map(cardWindow?.generation === checkpoint.catalogRevision ? cardWindow.cards.map(card => [card.id, card]) : [])
+          if (checkpoint.firstCard && !cachedCards.has(checkpoint.firstCard.id)) cachedCards.set(checkpoint.firstCard.id, checkpoint.firstCard)
+          const first = id ? cachedCards.get(id) ?? (await store.words([id]))[0]?.word : undefined
           deadline.check()
           if ((id && !first) || readLease(localStorage, cookieBinding(document.cookie))?.binding !== lease.binding) { store.close(); return }
-          return { lease, prefix, queued, store, first, checkpoint, catalog, ...restored }
+          if (first) cachedCards.set(first.id, first)
+          return { lease, prefix, queued, store, cachedCards, checkpoint, catalog, ...restored }
         } catch (error) {
           store.close()
           throw error
         }
       })
       if (!restored || signal.aborted) { restored?.store.close(); return false }
-      const { lease, prefix, queued, store, first, checkpoint, catalog, model } = restored
+      const { lease, prefix, queued, store, cachedCards, checkpoint, catalog, model } = restored
       account.value = { userId: lease.userId, role: lease.role, legacyOwner: false, email: '' }
       scope = { signal, prefix, userId: lease.userId, headers: accountHeaders.value }
       study.value = model
@@ -761,7 +783,7 @@ export function useTinduhStudy() {
       restoreAfterFlush = restored.conflict
       heldCount.value = heldOutboxCount(localStorage, prefix)
       updatePending(queued)
-      cards.value = first ? new Map([[first.id, first]]) : new Map()
+      cards.value = cachedCards
       sessionStatus.value = 'ready'
       markReady('ready-cache')
       if (!connected.value) recordOfflineMetric('offline-ready', performance.now(), pending.length)

@@ -33,6 +33,12 @@ export interface OfflineCatalog {
   ids: string[]
 }
 
+export interface OfflineCardWindow {
+  generation: number
+  revision: number
+  cards: VocabularyWord[]
+}
+
 export interface LocalWord {
   version: string
   word: VocabularyWord

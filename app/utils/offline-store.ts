@@ -1,6 +1,6 @@
-import type { LocalWord, OfflineCatalog, OfflineCheckpoint } from './offline-study'
+import type { LocalWord, OfflineCardWindow, OfflineCatalog, OfflineCheckpoint } from './offline-study'
 
-type Metadata = { checkpoint: OfflineCheckpoint, catalog: OfflineCatalog }
+type Metadata = { checkpoint: OfflineCheckpoint, catalog: OfflineCatalog, window: OfflineCardWindow }
 interface WordVersion { id: string, version: string }
 const databaseName = (userId: string) => 'tinduh.study.account.' + userId
 
@@ -54,6 +54,17 @@ export async function openOfflineStore(userId: string) {
       const current = state.get('catalog')
       current.onsuccess = () => {
         if (!current.result || current.result.generation <= value.generation) state.put(value, 'catalog')
+      }
+      await done
+    },
+    async cardWindow(value: OfflineCardWindow) {
+      const tx = db.transaction('state', 'readwrite')
+      const done = committed(tx)
+      const state = tx.objectStore('state')
+      const current = state.get('window')
+      current.onsuccess = () => {
+        const old = current.result as OfflineCardWindow | undefined
+        if (!old || (old.generation <= value.generation && old.revision <= value.revision)) state.put(value, 'window')
       }
       await done
     },
