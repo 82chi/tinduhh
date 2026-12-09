@@ -193,17 +193,24 @@ export function useTinduhStudy() {
   function acceptOnlineAccount(identity: StudySyncAccount | undefined, active: AccountScope) {
     if (!identity) return
     account.value = identity
+    if (!identity.offlineBinding) {
+      forgetLease()
+      localStore?.close()
+      localStore = undefined
+      localCatalog = undefined
+      latestCheckpoint = undefined
+      return
+    }
     const updateLease = () => {
       if (scope !== active || account.value?.offlineBinding !== identity.offlineBinding) return
       try {
-        if (identity.offlineBinding) saveLease(localStorage, identity.userId, identity.role, identity.offlineBinding, cookieBinding(document.cookie))
-        else if (localStorage.getItem(offlineLeaseKey)) forgetLease()
+        saveLease(localStorage, identity.userId, identity.role, identity.offlineBinding, cookieBinding(document.cookie))
       } catch { /* online study works without a local cache */ }
       prepareDevice(active)
     }
     updateLease()
     // Network-process cookie propagation can lag behind the authenticated response in WebKit.
-    if (identity.offlineBinding && !hasLease(active)) setTimeout(updateLease, 150)
+    if (!hasLease(active)) setTimeout(updateLease, 150)
   }
 
   async function cacheCheckpoint(data: LoadedStudy, active: AccountScope) {
