@@ -72,6 +72,7 @@ export function useTinduhStudy() {
   let localCatalog: OfflineCatalog | undefined
   let catalogDownload: Promise<void> | undefined
   let latestCheckpoint: LoadedStudy | undefined
+  let checkpointWrite: Promise<void> | undefined
   let shellRequested = false
   let restoringLocally = false
   let lastSync = 0
@@ -131,6 +132,7 @@ export function useTinduhStudy() {
     localCatalog = undefined
     catalogDownload = undefined
     latestCheckpoint = undefined
+    checkpointWrite = undefined
     restoringLocally = false
     verified.value = false
     failed.value = false
@@ -181,13 +183,30 @@ export function useTinduhStudy() {
   }
 
   function prepareDevice(active: AccountScope) {
-    if (scope !== active || !hasLease(active)) return
-    enableShell()
-    if (latestCheckpoint) {
-      void cacheCheckpoint(latestCheckpoint, active)
-      latestCheckpoint = undefined
+    const identity = account.value
+    if (scope !== active || !identity?.offlineBinding || cookieBinding(document.cookie) !== identity.offlineBinding) return
+    if (latestCheckpoint && !checkpointWrite) {
+      const data = latestCheckpoint
+      const write = cacheCheckpoint(data, active).then(saved => {
+        if (!saved || latestCheckpoint !== data || scope !== active || account.value?.offlineBinding !== identity.offlineBinding) return
+        latestCheckpoint = undefined
+        try { saveLease(localStorage, identity.userId, identity.role, identity.offlineBinding, cookieBinding(document.cookie)) }
+        catch { /* a full storage area cannot activate offline startup */ }
+        if (hasLease(active)) {
+          enableShell()
+          prepareCatalog(active)
+        }
+      }).finally(() => {
+        if (checkpointWrite === write) {
+          checkpointWrite = undefined
+          if (latestCheckpoint && latestCheckpoint !== data) prepareDevice(active)
+        }
+      })
+      checkpointWrite = write
+    } else if (hasLease(active)) {
+      enableShell()
+      prepareCatalog(active)
     }
-    prepareCatalog(active)
   }
 
   function acceptOnlineAccount(identity: StudySyncAccount | undefined, active: AccountScope) {
@@ -204,7 +223,7 @@ export function useTinduhStudy() {
     const updateLease = () => {
       if (scope !== active || account.value?.offlineBinding !== identity.offlineBinding) return
       try {
-        saveLease(localStorage, identity.userId, identity.role, identity.offlineBinding, cookieBinding(document.cookie))
+        if (hasLease(active)) saveLease(localStorage, identity.userId, identity.role, identity.offlineBinding, cookieBinding(document.cookie))
       } catch { /* online study works without a local cache */ }
       prepareDevice(active)
     }
@@ -214,18 +233,20 @@ export function useTinduhStudy() {
   }
 
   async function cacheCheckpoint(data: LoadedStudy, active: AccountScope) {
-    if (!hasLease(active) || data.catalogRevision === undefined) return
+    if (data.catalogRevision === undefined) return false
     try {
       const store = await storeFor(active)
-      if (!store || scope !== active) return
+      if (!store || scope !== active) return false
       await store.checkpoint({
         revision: data.revision, catalogRevision: data.catalogRevision, study: data.study,
         firstCard: data.firstCard ?? cards.value.get(data.currentId ?? ''),
         audioEnabled: data.audioEnabled, selectiveStudyEnabled: data.selectiveStudyEnabled !== false,
       })
       if (scope === active) trimConfirmed(localStorage, active.prefix, data.revision)
+      return true
     } catch {
       if (scope === active) notice.value = 'この端末にオフライン用の学習状態を保存できません。'
+      return false
     }
   }
 
@@ -392,7 +413,7 @@ export function useTinduhStudy() {
         startup?.check()
         if (scope !== active) return
         requireStudyAck(ack, item.revision + 1)
-        if (localStore || hasLease(active)) confirmOperation(localStorage, active.prefix, item)
+        if (account.value?.offlineBinding) confirmOperation(localStorage, active.prefix, item)
         revision = Math.max(revision, ack.appliedRevision)
         restoreAfterFlush ||= item.command.type === 'start' || ack.revision !== ack.appliedRevision
         localStorage.removeItem(key)
@@ -553,6 +574,7 @@ export function useTinduhStudy() {
         return
       }
       if (!Number.isSafeInteger(remote.revision) || remote.revision < 0) throw new StudySyncResponseError('Invalid revision')
+      const acquiringLease = Boolean(remote.account?.offlineBinding && !hasLease(active) && !latestCheckpoint)
       acceptOnlineAccount(remote.account, active)
       verified.value = true
       const wasFailed = failed.value
@@ -561,7 +583,7 @@ export function useTinduhStudy() {
       if (wasFailed) recordOfflineMetric('recovered', performance.now() - started, pending.length)
       if (pending.length || restoreAfterFlush) { await flush(); return }
       if (flushing || pulling || revision !== checkedRevision) return
-      if (remote.revision !== checkedRevision || remote.catalogRevision !== catalogRevision || readConfirmed(localStorage, active.prefix).length >= 64) await refresh()
+      if (acquiringLease || remote.revision !== checkedRevision || remote.catalogRevision !== catalogRevision || readConfirmed(localStorage, active.prefix).length >= 64) await refresh()
       else {
         if (remote.selectiveStudyEnabled !== undefined) selectiveStudyEnabled.value = remote.selectiveStudyEnabled
         leaveDisabledCategory()
