@@ -4,6 +4,7 @@ export const legacyOutbox = 'tinduh.study.outbox.v1.'
 export const accountChangeKey = 'tinduh.auth.changed'
 export const accountOutbox = (userId: string) => `tinduh.study.outbox.v2.${userId}.`
 const heldPrefix = (prefix: string) => `tinduh.study.held.${prefix}`
+const confirmedPrefix = (prefix: string) => `tinduh.study.confirmed.${prefix}`
 const keys = (storage: Storage, prefix: string) => Object.keys(storage).filter(key => key.startsWith(prefix))
 
 function readOperation(storage: Storage, key: string, prefix: string) {
@@ -20,6 +21,20 @@ export function readOutbox(storage: Storage, prefix: string) {
     const data = readOperation(storage, key, prefix)
     return data ? [data.item] : []
   }).sort((a, b) => a.revision - b.revision || a.at - b.at)
+}
+
+export function confirmOperation(storage: Storage, prefix: string, item: StudyRequest) {
+  storage.setItem(confirmedPrefix(prefix) + item.id, JSON.stringify(item))
+}
+
+export function readConfirmed(storage: Storage, prefix: string) {
+  return readOutbox(storage, confirmedPrefix(prefix))
+}
+
+export function trimConfirmed(storage: Storage, prefix: string, revision: number) {
+  for (const { id, revision: base } of readConfirmed(storage, prefix)) {
+    if (base < revision) storage.removeItem(confirmedPrefix(prefix) + id)
+  }
 }
 
 export function migrateOwnerOutbox(storage: Storage, ownerId: string) {

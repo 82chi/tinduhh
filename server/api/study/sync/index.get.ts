@@ -17,7 +17,7 @@ export default defineEventHandler(async (event) => {
     const body = await withStudyAccount(event, async (sql, account) => {
       if (!splitStudySyncEnabled()) throw createError({ statusCode: 404, statusMessage: 'Split study sync is disabled' })
       const { encoding, bootstrap } = await getValidatedQuery(event, query.parse)
-      return startStudySync(sql, encoding, account, bootstrap ? (account ? describeAccount(account) : null) : undefined, timing)
+      return startStudySync(sql, encoding, account, bootstrap ? (account ? describeAccount(account, event) : null) : undefined, timing)
     }, undefined, timing, true)
     setResponseHeader(event, 'Content-Type', 'application/json; charset=utf-8')
     return body

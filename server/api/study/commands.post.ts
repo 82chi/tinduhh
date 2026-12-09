@@ -13,7 +13,8 @@ const command = z.discriminatedUnion('type', [
 ])
 // Keep the original field order and omit absent fields for legacy receipt hashes.
 const input = z.object({ id: z.string().uuid(), revision: turn, at: z.number().int().min(946684800000), command,
-  version: z.literal(2).optional() }).refine(({ command, version }) =>
+  version: z.literal(2).optional(), catalogRevision: turn.optional() }).refine(({ command, version, catalogRevision }) =>
+  (catalogRevision === undefined || (command.type === 'start' && version === 2)) &&
   (command.type !== 'mode' || version === 2) &&
   (command.type !== 'vote' || (version === 2 ? command.wordId !== undefined : command.wordId === undefined)))
 

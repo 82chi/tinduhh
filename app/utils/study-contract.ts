@@ -14,6 +14,7 @@ export interface StudyRequest {
   at: number
   command: StudyCommand
   version?: 2
+  catalogRevision?: number
 }
 
 export interface StudyBootstrap {

@@ -160,6 +160,9 @@ export async function recordStudyRequest(sql: PoolClient, request: StudyRequest,
   const current = study.currentId
   const stampCount = study.stamps.length
   const command = request.command
+  if (request.catalogRevision !== undefined && row.catalog_revision !== request.catalogRevision) {
+    throw createError({ statusCode: 409, statusMessage: 'Vocabulary changed before Prestige started' })
+  }
   const rewindEncounter = command.type === 'rewind' ? study.rewindEncounterId : undefined
   if (!selectiveStudyEnabled() && ((command.type === 'mode' && command.category !== null) ||
     (command.type === 'vote' && study.category !== null))) {

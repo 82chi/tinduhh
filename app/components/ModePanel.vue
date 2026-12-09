@@ -1,7 +1,7 @@
 <script setup lang="ts">
 interface Invitation { id: string, email: string, createdAt: string, expiresAt: string, status: 'Pending' | 'Accepted' | 'Expired' | 'Revoked' }
 interface Member { id: string, email: string, joinedAt: string, suspended: boolean }
-const props = defineProps<{ account: { userId: string, email: string, role: 'owner' | 'member' }, heldCount: number }>()
+const props = defineProps<{ account: { userId: string, email: string, role: 'owner' | 'member' }, heldCount: number, canManage: boolean }>()
 const emit = defineEmits<{ close: [], import: [], signout: [] }>()
 const section = ref<'menu' | 'account' | 'invite' | 'members'>('menu')
 const isOwner = computed(() => props.account.role === 'owner')
@@ -20,6 +20,7 @@ const date = (value: string) => dateFormat.format(new Date(value))
 onBeforeUnmount(() => requests.abort())
 
 async function call<T>(url: string, body?: object) {
+  if (!props.canManage) throw new Error('Connect to manage your account')
   return await $fetch<T>(url, {
     method: body ? 'POST' : 'GET', body, headers: { 'X-Tinduh-Account': props.account.userId },
     timeout: 20_000, retry: 0, signal: requests.signal,
@@ -109,12 +110,12 @@ async function resetPassword() {
       <template v-if="isOwner">
         <h2>Vocabulary</h2>
         <div class="mode-tile">
-          <button type="button" class="mode-row" @click="emit('import')"><GlassIcon name="import" />Import vocabulary<GlassIcon class="mode-arrow" name="chevron" /></button>
+          <button type="button" class="mode-row" :disabled="!canManage" @click="emit('import')"><GlassIcon name="import" />Import vocabulary<GlassIcon class="mode-arrow" name="chevron" /></button>
         </div>
         <h2>Members</h2>
         <div class="mode-tile">
-          <button type="button" class="mode-row" @click="go('invite')"><GlassIcon name="invite" />Invite a friend<GlassIcon class="mode-arrow" name="chevron" /></button>
-          <button type="button" class="mode-row" @click="go('members')"><GlassIcon name="members" />Manage members<GlassIcon class="mode-arrow" name="chevron" /></button>
+          <button type="button" class="mode-row" :disabled="!canManage" @click="go('invite')"><GlassIcon name="invite" />Invite a friend<GlassIcon class="mode-arrow" name="chevron" /></button>
+          <button type="button" class="mode-row" :disabled="!canManage" @click="go('members')"><GlassIcon name="members" />Manage members<GlassIcon class="mode-arrow" name="chevron" /></button>
         </div>
       </template>
       <button type="button" class="mode-row mode-signout" @click="emit('signout')"><GlassIcon name="signout" />Sign out</button>
@@ -123,7 +124,7 @@ async function resetPassword() {
     <div v-else-if="section === 'account'" class="mode-detail">
       <p>{{ account.email }} <span class="mode-role">{{ role }}</span></p>
       <p v-if="heldCount">{{ heldCount }} unsynced operations are kept for this account on this device.</p>
-      <button type="button" class="mode-button" :disabled="busy" @click="resetPassword">Send password reset link</button>
+      <button type="button" class="mode-button" :disabled="busy || !canManage" @click="resetPassword">Send password reset link</button>
     </div>
 
     <div v-else-if="section === 'invite' && isOwner" class="mode-detail">

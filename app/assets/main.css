@@ -55,11 +55,23 @@
 }
 
 .tinduh-header {
+  position: relative;
   display: grid;
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
   height: var(--header-height);
   gap: 5px;
+}
+
+.tinduh-connection {
+  position: absolute;
+  inset-inline-start: 0;
+  bottom: -1px;
+  color: #6d586d;
+  font-size: 9px;
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
 }
 
 .tinduh-logo {

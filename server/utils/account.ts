@@ -3,16 +3,30 @@ import type { H3Event } from 'h3'
 import type { PoolClient } from 'pg'
 import { database, multiUserEnabled, multiUserHostAllowed, transact, type DatabaseTiming } from './database'
 import { appOrigin, privateResponse, requireOwner } from './owner'
+import { offlineCookie, offlineLifetime, signedOutCookie } from '../../app/utils/offline-study'
 
 export interface Account { userId: string, email: string, role: 'owner' | 'member' }
 
-export function describeAccount(account: Account) {
-  return { ...account, legacyOwner: account.role === 'owner' && account.userId === process.env.TINDUH_OWNER_ID?.trim() }
+export function describeAccount(account: Account, event?: H3Event) {
+  return { ...account, legacyOwner: account.role === 'owner' && account.userId === process.env.TINDUH_OWNER_ID?.trim(),
+    ...(event ? { offlineBinding: issueOfflineBinding(event) } : {}) }
 }
 
 const cookie = 'tinduh-owner'
 const lifetime = 30 * 24 * 60 * 60
 const cookieOptions = () => ({ path: '/', httpOnly: true, sameSite: 'strict' as const, secure: appOrigin().protocol === 'https:' })
+const offlineOptions = () => ({ ...cookieOptions(), httpOnly: false })
+
+export function issueOfflineBinding(event: H3Event) {
+  if (process.env.TINDUH_OFFLINE_FIRST === 'false' || getRequestHeader(event, 'x-tinduh-offline') !== '1') return
+  const session = getCookie(event, cookie)
+  const secret = process.env.TINDUH_AUTH_RATE_SECRET
+  if (!session || !secret || secret.length < 32) return
+  // This binding is never accepted as a credential by any API.
+  const binding = createHmac('sha256', secret).update('offline-device\0' + session).digest('hex')
+  setCookie(event, offlineCookie, binding, { ...offlineOptions(), maxAge: offlineLifetime })
+  return binding
+}
 
 export const normalizeAddress = (address: string) => address.trim().toLowerCase()
 export const accountToken = () => randomBytes(32).toString('base64url')
@@ -36,7 +50,9 @@ export async function withStudyAccount<T>(event: H3Event, run: (sql: PoolClient,
   }
   privateResponse(event)
   const token = getCookie(event, cookie)
-  if (!token || !/^[a-zA-Z0-9_-]{43}$/u.test(token)) throw createError({ statusCode: 401, statusMessage: 'Sign in to Tinduh' })
+  if (getCookie(event, signedOutCookie) === '1' || !token || !/^[a-zA-Z0-9_-]{43}$/u.test(token)) {
+    throw createError({ statusCode: 401, statusMessage: 'Sign in to Tinduh' })
+  }
   return transact(async (sql) => {
     const started = performance.now()
     const { rows: [account] } = await sql.query<Account>(
@@ -107,15 +123,16 @@ export async function loginAccount(event: H3Event, emailInput: string, password:
     if (previous) await sql.query('SELECT tinduh.close_app_session($1)', [accountHash(previous)])
   })
   setCookie(event, cookie, token, { ...cookieOptions(), maxAge: lifetime })
+  deleteCookie(event, offlineCookie, offlineOptions())
+  deleteCookie(event, signedOutCookie, offlineOptions())
 }
 
 export async function logoutAccount(event: H3Event) {
   privateResponse(event)
   const token = getCookie(event, cookie)
-  if (token) await withStudyAccount(event, async sql => {
-    await sql.query('SELECT tinduh.close_app_session($1)', [accountHash(token)])
-  }).catch((error: { statusCode?: number }) => {
-    if (error.statusCode !== 401) throw error
-  })
+  if (token && /^[a-zA-Z0-9_-]{43}$/u.test(token)) {
+    await database().query('SELECT tinduh.close_app_session($1)', [accountHash(token)])
+  }
   deleteCookie(event, cookie, cookieOptions())
+  deleteCookie(event, offlineCookie, offlineOptions())
 }

@@ -5,7 +5,7 @@ import type { CardPage, Decision, StudyCategory } from './utils/study'
 import type { VocabularyWord } from './utils/vocabulary'
 
 const { account, accountHeaders, heldCount, study, word, audioEnabled, selectiveStudyEnabled, sessionStatus, startupStage, startupReference, cardStatus, notice, starting, submit,
-  refresh, openSession, signIn, signOut, beforeImport, prefetch } = useTinduhStudy()
+  refresh, openSession, signIn, signOut, beforeImport, prefetch, syncStatus, canManage } = useTinduhStudy()
 const ImportPanel = defineAsyncComponent(() => import('./components/ImportPanel.vue'))
 const leaving = shallowRef<{ word: VocabularyWord, page: CardPage, lastSeen: string } | null>(null)
 const currentWord = computed(() => leaving.value?.word ?? word.value)
@@ -286,6 +286,7 @@ watch(sessionStatus, status => {
   <main class="tinduh-shell mx-auto" :class="{ 'import-mode': showImport }">
     <header class="tinduh-header">
       <div class="tinduh-logo" aria-label="Tinduh">Tinduh.</div>
+      <span v-if="studyReady" class="tinduh-connection" role="status">{{ syncStatus }}</span>
       <time class="tinduh-clock tabular-nums" :datetime="clock === '--:--:--' ? undefined : clock" aria-label="Current time">{{ clock }}</time>
       <button
         class="glass-button sound-button justify-self-end"
@@ -300,7 +301,7 @@ watch(sessionStatus, status => {
     </header>
 
     <OwnerSignIn v-if="sessionStatus === 'signed-out'" :login="signIn" />
-    <ModePanel v-else-if="studyReady && panel === 'mode' && account" :account="account" :held-count="heldCount"
+    <ModePanel v-else-if="studyReady && panel === 'mode' && account" :account="account" :held-count="heldCount" :can-manage="canManage"
       @close="returnToStudy" @import="panel = 'import'" @signout="leaveSession" />
     <template v-else-if="studyReady && panel === 'import' && account?.role !== 'member'">
       <ImportPanel :before-import="beforeImport" :refresh-study="async () => { await refresh() }" :headers="accountHeaders" :back-to-mode="Boolean(account)"

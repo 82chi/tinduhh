@@ -19,6 +19,7 @@ export interface StudySyncAccount {
   email: string
   role: 'owner' | 'member'
   legacyOwner: boolean
+  offlineBinding?: string
 }
 
 interface SyncHeader extends Omit<StudyBootstrap, 'study'> {
