@@ -41,8 +41,9 @@ export function useTinduhStudy() {
   const verified = ref(false)
   const failed = ref(false)
   const saving = ref(false)
+  const downloading = ref(false)
   const syncStatus = computed(() => !connected.value ? 'Offline' : failed.value || heldCount.value ? 'Sync failed' :
-    pendingCount.value ? 'Sync pending' : !verified.value || saving.value ? 'Syncing...' : 'Synced')
+    pendingCount.value ? 'Sync pending' : !verified.value || saving.value || downloading.value ? 'Syncing...' : 'Synced')
   const word = computed(() => cards.value.get(study.value.currentId ?? ''))
   const accountHeaders = computed(() => account.value ? { 'X-Tinduh-Account': account.value.userId } : undefined)
   let revision = 0
@@ -134,6 +135,7 @@ export function useTinduhStudy() {
     verified.value = false
     failed.value = false
     saving.value = false
+    downloading.value = false
     lastSync = 0
     sessionStatus.value = status
   }
@@ -223,6 +225,7 @@ export function useTinduhStudy() {
   function prepareCatalog(active: AccountScope, generation = catalogRevision) {
     if (generation === undefined || catalogDownload || !connected.value || !hasLease(active) || localCatalog?.generation === generation) return
     const started = performance.now()
+    downloading.value = true
     const task = (async () => {
       const store = await storeFor(active)
       if (!store || scope !== active) return
@@ -236,7 +239,12 @@ export function useTinduhStudy() {
       if (scope !== active) return
       recordOfflineMetric('download-failed', performance.now() - started, pending.length, undefined, statusOf(error))
       if (statusOf(error) === 401 || statusOf(error) === 403) handleAccountError(error, active)
-    }).finally(() => { if (catalogDownload === task) catalogDownload = undefined })
+    }).finally(() => {
+      if (catalogDownload === task) {
+        catalogDownload = undefined
+        downloading.value = false
+      }
+    })
     catalogDownload = task
   }
 
